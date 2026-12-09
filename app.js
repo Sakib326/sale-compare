@@ -3,10 +3,8 @@ let excelWorkbook = null;
 let excelFileName = "";
 let docFile = null;
 let docFileName = "";
-let docXmlContent = null;
-let pdfFile = null;
-let pdfFileName = "";
-let pdfItems = []; // Extracted NEW type items from PDF
+let docItems = null;
+let exchangeDocItems = [];
 let comparisonRows = [];
 
 // DOM Elements
@@ -20,10 +18,10 @@ const docFileNameSpan = document.getElementById("docFileName");
 const docStatus = document.getElementById("docStatus");
 const docDropZone = document.getElementById("docDropZone");
 
-const pdfInput = document.getElementById("pdfInput");
-const pdfFileNameSpan = document.getElementById("pdfFileName");
-const pdfStatus = document.getElementById("pdfStatus");
-const pdfDropZone = document.getElementById("pdfDropZone");
+const exchInput = document.getElementById("exchInput");
+const exchFileNameSpan = document.getElementById("exchFileName");
+const exchStatus = document.getElementById("exchStatus");
+const exchDropZone = document.getElementById("exchDropZone");
 
 const compareBtn = document.getElementById("compareBtn");
 const downloadBtn = document.getElementById("downloadBtn");
@@ -53,17 +51,17 @@ docInput.addEventListener("change", (e) => {
   if (file) handleDocFile(file);
 });
 
-if (pdfInput) {
-  pdfInput.addEventListener("change", (e) => {
+if (exchInput) {
+  exchInput.addEventListener("change", (e) => {
     const file = e.target.files[0];
-    if (file) handlePdfFile(file);
+    if (file) handleExchangeDocFile(file);
   });
 }
 
 setupDragAndDrop(excelDropZone, handleExcelFile);
 setupDragAndDrop(docDropZone, handleDocFile);
-if (pdfDropZone) {
-  setupDragAndDrop(pdfDropZone, handlePdfFile);
+if (exchDropZone) {
+  setupDragAndDrop(exchDropZone, handleExchangeDocFile);
 }
 
 function setupDragAndDrop(zone, handler) {
@@ -84,7 +82,7 @@ function setupDragAndDrop(zone, handler) {
 }
 
 function checkReadyToCompare() {
-  if (excelWorkbook && docXmlContent) {
+  if (excelWorkbook && docItems) {
     compareBtn.disabled = false;
   } else {
     compareBtn.disabled = true;
@@ -114,141 +112,73 @@ function handleExcelFile(file) {
 function handleDocFile(file) {
   docFile = file;
   docFileName = file.name;
-  docFileNameSpan.textContent = "Change Docx File";
-  docStatus.textContent = `✓ Selected: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+  docItems = null;
+  checkReadyToCompare();
+
+  docFileNameSpan.textContent = "Change Sales PDF";
+  docStatus.textContent = `⏳ Reading: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`;
   docStatus.className = "file-status active";
   docDropZone.classList.add("loaded");
 
   const reader = new FileReader();
   reader.onload = async (e) => {
     try {
-      const zip = await JSZip.loadAsync(e.target.result);
-      const docXml = await zip.file("word/document.xml").async("text");
-      docXmlContent = docXml;
+      if (!window.pdfjsLib) {
+        throw new Error("PDF.js library failed to load.");
+      }
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      const typedArray = new Uint8Array(e.target.result);
+      const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
+      docItems = await parseSalesPdf(pdfDoc);
+      docStatus.textContent = `✓ Loaded ${docItems.length} items from ${file.name}`;
       checkReadyToCompare();
     } catch (err) {
-      alert("Error reading Docx XML: " + err.message);
+      docItems = null;
+      docStatus.textContent = `✗ Error reading PDF: ${file.name}`;
+      docStatus.className = "file-status";
+      docDropZone.classList.remove("loaded");
+      checkReadyToCompare();
+      alert("Error reading Daily Sales PDF: " + err.message);
     }
   };
   reader.readAsArrayBuffer(file);
 }
 
-function handlePdfFile(file) {
-  pdfFile = file;
-  pdfFileName = file.name;
-  if (pdfFileNameSpan) pdfFileNameSpan.textContent = "Change PDF File";
-  if (pdfStatus) {
-    pdfStatus.textContent = `✓ Selected: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
-    pdfStatus.className = "file-status active";
+function handleExchangeDocFile(file) {
+  if (exchFileNameSpan) exchFileNameSpan.textContent = "Change Exchange Docx";
+  if (exchStatus) {
+    exchStatus.textContent = `⏳ Reading: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`;
+    exchStatus.className = "file-status active";
   }
-  if (pdfDropZone) pdfDropZone.classList.add("loaded");
+  if (exchDropZone) exchDropZone.classList.add("loaded");
 
   const reader = new FileReader();
   reader.onload = async (e) => {
     try {
-      if (window.pdfjsLib) {
-        pdfjsLib.GlobalWorkerOptions.workerSrc =
-          "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-        const typedArray = new Uint8Array(e.target.result);
-        const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
-        pdfItems = await extractPdfItems(pdfDoc);
-        if (pdfStatus) {
-          pdfStatus.textContent = `✓ Loaded ${pdfItems.length} 'NEW' items from PDF`;
-        }
+      const zip = await JSZip.loadAsync(e.target.result);
+      const docXml = await zip.file("word/document.xml").async("text");
+      exchangeDocItems = parseExchangeDocx(docXml);
+      if (exchStatus) {
+        exchStatus.textContent = `✓ Loaded ${exchangeDocItems.length} blue deleted bill item(s) from ${file.name}`;
       }
     } catch (err) {
-      console.warn("PDF parsing warning:", err);
-      if (pdfStatus) {
-        pdfStatus.textContent = `✓ PDF loaded (${file.name})`;
+      exchangeDocItems = [];
+      if (exchStatus) {
+        exchStatus.textContent = `✗ Error reading Exchange Docx`;
+        exchStatus.className = "file-status";
       }
+      if (exchDropZone) exchDropZone.classList.remove("loaded");
+      alert("Error reading Exchange Docx: " + err.message);
     }
   };
   reader.readAsArrayBuffer(file);
 }
 
-// Extract ONLY 'NEW' type items from the Exchange PDF
-async function extractPdfItems(pdfDoc) {
-  const items = [];
-  for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-    const page = await pdfDoc.getPage(pageNum);
-    const textContent = await page.getTextContent();
-    
-    // Group text items by their vertical position (Y coordinate) to reconstruct lines
-    const lineMap = new Map();
-    for (const item of textContent.items) {
-      const y = Math.round(item.transform[5]);
-      if (!lineMap.has(y)) lineMap.set(y, []);
-      lineMap.get(y).push(item);
-    }
-
-    // Sort lines top to bottom
-    const sortedY = Array.from(lineMap.keys()).sort((a, b) => b - a);
-
-    for (const y of sortedY) {
-      const textItems = lineMap.get(y).sort((a, b) => a.transform[4] - b.transform[4]);
-      const lineStr = textItems.map((t) => t.str).join(" ").trim();
-
-      // Look for lines containing "NEW"
-      // Format: [DATE] [BILL NUMBER] NEW [PRODUCT] (Qty: X) [BARCODE] [DISC] [TOTAL]
-      // Example: 16-09-2026 ED-33-20260917-00109 NEW Casual Shirt Full (Qty: 1) SI0066011252 0.00 1660.00
-      if (/\bNEW\b/i.test(lineStr)) {
-        // Extract Barcode: standard 12-character format like SI0023010971, CT0015011317, AI0050011104, TI0067011404, PI0674011311
-        const barcodeMatch = lineStr.match(/\b([A-Z]{2}\d{10})\b/);
-        const barcode = barcodeMatch ? barcodeMatch[1].trim() : "";
-
-        // Extract Qty: (Qty: X)
-        let qty = 1;
-        const qtyMatch = lineStr.match(/Qty:\s*(\d+)/i);
-        if (qtyMatch) {
-          qty = parseInt(qtyMatch[1], 10) || 1;
-        }
-
-        // Extract Total / Price: typically the last numbers in line (e.g. 0.00 1660.00)
-        const numbers = lineStr.match(/(\d+\.\d{2})/g);
-        let totalPrice = 0;
-        let discount = 0;
-        if (numbers && numbers.length >= 2) {
-          discount = parseFloat(numbers[numbers.length - 2]);
-          totalPrice = parseFloat(numbers[numbers.length - 1]);
-        } else if (numbers && numbers.length === 1) {
-          totalPrice = parseFloat(numbers[0]);
-        }
-
-        const unitPrice = qty > 0 ? Math.round((totalPrice / qty) * 100) / 100 : totalPrice;
-
-        // Extract Product Name: text between "NEW" and "(Qty:"
-        let productName = "";
-        const prodMatch = lineStr.match(/NEW\s+(.*?)(?=\(Qty|\b[A-Z]{2}\d{10}\b|$)/i);
-        if (prodMatch) {
-          productName = prodMatch[1].trim();
-        }
-
-        // Extract Bill Number (e.g. ED-33-20260917-00109)
-        const billMatch = lineStr.match(/\b(ED-[^\s]+|EF\d+)\b/i);
-        const billNumber = billMatch ? billMatch[1] : "";
-
-        // Expand for each quantity
-        for (let q = 0; q < qty; q++) {
-          items.push({
-            type: "NEW",
-            billNumber: billNumber,
-            productName: productName,
-            barcode: barcode,
-            unitPrice: unitPrice,
-            discount: discount,
-            rawLine: lineStr
-          });
-        }
-      }
-    }
-  }
-  return items;
-}
-
 // Compare & Generate Logic
 compareBtn.addEventListener("click", () => {
-  if (!excelWorkbook || !docXmlContent) {
-    alert("Please upload both the Excel file and Word document (.docx).");
+  if (!excelWorkbook || !docItems) {
+    alert("Please upload both the Excel file and Daily Sales PDF (.pdf).");
     return;
   }
   executeComparison();
@@ -329,11 +259,13 @@ function executeComparison() {
       currentInvoiceGroup++;
     }
 
-    let qty = 1;
+    let rawQty = 1;
     if (colIndices.quantity !== -1 && row[colIndices.quantity] !== undefined) {
       const parsedQty = parseFloat(row[colIndices.quantity]);
-      if (!isNaN(parsedQty) && parsedQty > 0) qty = Math.round(parsedQty);
+      if (!isNaN(parsedQty) && parsedQty !== 0) rawQty = Math.round(parsedQty);
     }
+    const isExchanged = rawQty < 0;
+    const qty = Math.abs(rawQty);
 
     const unitPriceNum = colIndices.unitPrice !== -1 && row[colIndices.unitPrice] !== undefined
       ? (typeof row[colIndices.unitPrice] === "number" ? row[colIndices.unitPrice] : parseFloat(String(row[colIndices.unitPrice]).replace(/,/g, "")) || 0)
@@ -356,6 +288,8 @@ function executeComparison() {
       invoiceNo: currentInvoiceNo,
       row: row,
       qty: qty,
+      rawQty: rawQty,
+      isExchanged: isExchanged,
       unitPriceNum: unitPriceNum,
       lineDiscountNum: lineDiscountNum,
       lineBillDiscountNum: lineBillDiscountNum,
@@ -363,9 +297,10 @@ function executeComparison() {
     });
   }
 
-  // Calculate total Bill Discount and total SubTotal per invoice group
+  // Calculate total Bill Discount and total SubTotal per invoice group (positive sale rows only)
   const invoiceStats = {};
   for (const item of rawExcelRows) {
+    if (item.isExchanged) continue;
     const grp = item.invoiceGroup;
     if (!invoiceStats[grp]) {
       invoiceStats[grp] = { totalBillDiscount: 0, totalSubTotal: 0 };
@@ -408,32 +343,70 @@ function executeComparison() {
     // Total discount per unit = item discount + split ratio of bill discount
     const totalUnitDiscount = Math.round((unitLineDiscount + unitBillDiscount) * 100) / 100;
 
-    // Expand rows for Quantity > 1
+    // Expand rows for Quantity > 1 (or |Quantity| for negative exchanged rows)
+    const effectiveUnitPrice = item.isExchanged
+      ? -Math.abs(item.unitPriceNum)
+      : (item.unitPriceNum || (row[colIndices.unitPrice] !== undefined ? row[colIndices.unitPrice] : ""));
+    const effectiveDiscount = item.isExchanged
+      ? -Math.abs(totalUnitDiscount)
+      : totalUnitDiscount;
+
     for (let i = 0; i < item.qty; i++) {
       excelItems.push({
         invoiceNo: item.invoiceNo,
         productName: productName,
         model: model,
         barcode: barcode,
-        unitPrice: item.unitPriceNum || (row[colIndices.unitPrice] !== undefined ? row[colIndices.unitPrice] : ""),
-        discount: totalUnitDiscount,
+        unitPrice: effectiveUnitPrice,
+        discount: effectiveDiscount,
+        isExchanged: item.isExchanged,
+        rawQty: item.rawQty,
       });
     }
   }
 
-  // 2. Parse Word Document (.docx) XML
-  const docItems = parseDocxXml(docXmlContent);
+  // 2. Daily Sales PDF items are already parsed into docItems.
+  // Merge blue deleted-bill items from EBS Exchange Doc (.docx) ONLY when their Sale Date matches the EBS Daily Sales PDF.
+  const ebsSaleDates = new Set(
+    docItems.map((d) => normalizeDate(d.saleDate)).filter(Boolean)
+  );
+  const mergedExchangeItems = (exchangeDocItems || []).filter((ex) => {
+    const exDate = normalizeDate(ex.saleDate);
+    return exDate && ebsSaleDates.has(exDate);
+  });
+  const effectiveDocItems = [...docItems, ...mergedExchangeItems];
 
   // 3. Comparison & Matching by Model
   // Match key: Model (normalized uppercase)
-  const docUsed = new Array(docItems.length).fill(false);
-  const pdfUsed = new Array((pdfItems || []).length).fill(false);
+  const docUsed = new Array(effectiveDocItems.length).fill(false);
   let matchedCount = 0;
-  let pdfPluggedCount = 0;
+  let exchangedCount = 0;
   let excelUnmatchedCount = 0;
   comparisonRows = [];
 
   for (const e of excelItems) {
+    // Negative quantity in POS Excel indicates a returned/exchanged item
+    if (e.isExchanged) {
+      exchangedCount++;
+      comparisonRows.push({
+        status: "EXCHANGED",
+        statusLabel: `Exchanged (Qty ${e.rawQty < 0 ? "-1" : e.rawQty})`,
+        docSl: "-",
+        excelInvoiceNo: e.invoiceNo || "-",
+        pdfBillNo: "-",
+        productName: e.productName,
+        model: e.model,
+        barcode: e.barcode,
+        unitPrice: e.unitPrice,
+        docUnitPrice: "-",
+        priceDiff: "-",
+        discount: e.discount,
+        docDiscount: "-",
+        discDiff: "-",
+      });
+      continue;
+    }
+
     const eModelKey = (e.model || "").trim().toUpperCase();
     const eModelNorm = normalizeCode(e.model);
     const eBarcodeKey = (e.barcode || "").trim().toUpperCase();
@@ -443,10 +416,10 @@ function executeComparison() {
     // PRIMARY KEY 1: Model Match
     // 1A. Exact Model match
     if (eModelKey) {
-      for (let i = 0; i < docItems.length; i++) {
+      for (let i = 0; i < effectiveDocItems.length; i++) {
         if (
           !docUsed[i] &&
-          (docItems[i].model || "").trim().toUpperCase() === eModelKey
+          (effectiveDocItems[i].model || "").trim().toUpperCase() === eModelKey
         ) {
           matchedDocIdx = i;
           break;
@@ -456,9 +429,9 @@ function executeComparison() {
 
     // 1B. Normalized Model match (handles spacing/prefix differences e.g. "EF-2634-CPH J" vs "EF-2634-CPHJ" and "EF-26428-FTZF" vs "26428-FTZF")
     if (matchedDocIdx === -1 && eModelNorm) {
-      for (let i = 0; i < docItems.length; i++) {
+      for (let i = 0; i < effectiveDocItems.length; i++) {
         if (!docUsed[i]) {
-          const dNorm = normalizeCode(docItems[i].model);
+          const dNorm = normalizeCode(effectiveDocItems[i].model);
           if (
             dNorm &&
             (dNorm === eModelNorm ||
@@ -466,7 +439,7 @@ function executeComparison() {
               eModelNorm.includes(dNorm))
           ) {
             matchedDocIdx = i;
-            const dRaw = (docItems[i].model || "").trim().toUpperCase();
+            const dRaw = (effectiveDocItems[i].model || "").trim().toUpperCase();
             if (eModelKey !== dRaw) {
               isPrefixMismatch = true;
             }
@@ -478,14 +451,14 @@ function executeComparison() {
 
     // PRIMARY KEY 2: Barcode (Excel) <=> Style No. (Doc)
     if (matchedDocIdx === -1 && eBarcodeKey) {
-      for (let i = 0; i < docItems.length; i++) {
+      for (let i = 0; i < effectiveDocItems.length; i++) {
         if (
           !docUsed[i] &&
-          (docItems[i].barcode || "").trim().toUpperCase() === eBarcodeKey
+          (effectiveDocItems[i].barcode || "").trim().toUpperCase() === eBarcodeKey
         ) {
           matchedDocIdx = i;
-          const dRaw = (docItems[i].model || "").trim().toUpperCase();
-          if (eModelKey !== dRaw) {
+          const dRaw = (effectiveDocItems[i].model || "").trim().toUpperCase();
+          if (eModelKey && dRaw && eModelKey !== dRaw) {
             isPrefixMismatch = true;
           }
           break;
@@ -496,7 +469,7 @@ function executeComparison() {
     if (matchedDocIdx !== -1) {
       docUsed[matchedDocIdx] = true;
       matchedCount++;
-      const d = docItems[matchedDocIdx];
+      const d = effectiveDocItems[matchedDocIdx];
 
       // Calculate differences
       const uPriceNum =
@@ -532,6 +505,8 @@ function executeComparison() {
         statusLabel: isPrefixMismatch ? "Prefix Mismatch" : "Matched",
         isOnlineVat: isOnlineVat,
         docSl: d.docSl || "-",
+        excelInvoiceNo: e.invoiceNo || "-",
+        pdfBillNo: d.billNo || "-",
         productName: e.productName,
         model: e.model,
         docModel: d.model,
@@ -545,83 +520,39 @@ function executeComparison() {
         docPaymentType: d.paymentType || "",
       });
     } else {
-      // Excel item did NOT match with Word document!
-      // Check if it matches a "NEW" type item from the uploaded Exchange PDF
-      let matchedPdfIdx = -1;
-      if (pdfItems && pdfItems.length > 0) {
-        // Priority 1: Match by Barcode
-        if (eBarcodeKey) {
-          for (let pi = 0; pi < pdfItems.length; pi++) {
-            if (!pdfUsed[pi] && (pdfItems[pi].barcode || "").trim().toUpperCase() === eBarcodeKey) {
-              matchedPdfIdx = pi;
-              break;
-            }
-          }
-        }
-        // Priority 2: Match by Product Name if barcode wasn't found
-        if (matchedPdfIdx === -1 && e.productName) {
-          const eProdNorm = normalizeCode(e.productName);
-          for (let pi = 0; pi < pdfItems.length; pi++) {
-            if (!pdfUsed[pi]) {
-              const pNorm = normalizeCode(pdfItems[pi].productName);
-              if (pNorm && (pNorm === eProdNorm || pNorm.includes(eProdNorm) || eProdNorm.includes(pNorm))) {
-                matchedPdfIdx = pi;
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      if (matchedPdfIdx !== -1) {
-        pdfUsed[matchedPdfIdx] = true;
-        pdfPluggedCount++;
-        const p = pdfItems[matchedPdfIdx];
-
-        comparisonRows.push({
-          status: "PDF_PLUGGED",
-          statusLabel: "PDF Plugged (NEW)",
-          docSl: `PDF:${p.billNumber || "NEW"}`,
-          productName: e.productName,
-          model: e.model,
-          docModel: p.productName || "PDF NEW Item",
-          barcode: e.barcode || p.barcode,
-          unitPrice: e.unitPrice,
-          docUnitPrice: "-",
-          priceDiff: "-",
-          discount: "-",
-          docDiscount: "-",
-          discDiff: "-",
-        });
-      } else {
-        excelUnmatchedCount++;
-        comparisonRows.push({
-          status: "EXCEL_ONLY",
-          statusLabel: "Excel Only",
-          docSl: "-",
-          productName: e.productName,
-          model: e.model,
-          barcode: e.barcode,
-          unitPrice: e.unitPrice,
-          docUnitPrice: "NOT MATCHED",
-          priceDiff: "NOT MATCHED",
-          discount: e.discount,
-          docDiscount: "NOT MATCHED",
-          discDiff: "NOT MATCHED",
-        });
-      }
+      // Excel item did NOT match with EBS Daily Sales PDF
+      excelUnmatchedCount++;
+      comparisonRows.push({
+        status: "EXCEL_ONLY",
+        statusLabel: "Excel Only",
+        docSl: "-",
+        excelInvoiceNo: e.invoiceNo || "-",
+        pdfBillNo: "NOT MATCHED",
+        productName: e.productName,
+        model: e.model,
+        barcode: e.barcode,
+        unitPrice: e.unitPrice,
+        docUnitPrice: "NOT MATCHED",
+        priceDiff: "NOT MATCHED",
+        discount: e.discount,
+        docDiscount: "NOT MATCHED",
+        discDiff: "NOT MATCHED",
+      });
     }
   }
 
   // Remaining doc items not matched
   let docUnmatchedCount = 0;
-  for (let i = 0; i < docItems.length; i++) {
+  for (let i = 0; i < effectiveDocItems.length; i++) {
     if (!docUsed[i]) {
       docUnmatchedCount++;
-      const d = docItems[i];
+      const d = effectiveDocItems[i];
       comparisonRows.push({
         status: "DOC_ONLY",
         statusLabel: "Doc Only",
+        docSl: d.docSl || "-",
+        excelInvoiceNo: "NOT MATCHED",
+        pdfBillNo: d.billNo || "-",
         productName: d.goodsName,
         model: d.model,
         barcode: d.barcode,
@@ -639,11 +570,11 @@ function executeComparison() {
   // Calculate Total Doc Cash and Doc Card from all doc items
   let totalDocCash = 0;
   let totalDocCard = 0;
-  for (const d of docItems) {
+  for (const d of effectiveDocItems) {
     const netVal = (typeof d.unitPrice === "number" ? d.unitPrice : parseFloat(String(d.unitPrice).replace(/,/g, "")) || 0)
       - (typeof d.discount === "number" ? d.discount : parseFloat(String(d.discount).replace(/,/g, "")) || 0);
     const pType = (d.paymentType || "").trim().toUpperCase();
-    if (pType === "BDT") {
+    if (pType === "BDT" || pType === "CASH") {
       totalDocCash += netVal;
     } else {
       totalDocCard += netVal;
@@ -654,8 +585,8 @@ function executeComparison() {
   matchedCountEl.textContent = matchedCount;
   excelUnmatchedCountEl.textContent = excelUnmatchedCount;
   docUnmatchedCountEl.textContent = docUnmatchedCount;
-  const pdfPluggedCountEl = document.getElementById("pdfPluggedCount");
-  if (pdfPluggedCountEl) pdfPluggedCountEl.textContent = pdfPluggedCount;
+  const exchangedCountEl = document.getElementById("exchangedCount");
+  if (exchangedCountEl) exchangedCountEl.textContent = exchangedCount;
   const docCashTotalEl = document.getElementById("docCashTotal");
   if (docCashTotalEl) {
     docCashTotalEl.textContent = Math.round(totalDocCash).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -675,6 +606,98 @@ function executeComparison() {
   downloadBtn.style.display = "inline-flex";
 }
 
+// Helper to normalize DD/MM/YYYY dates for comparison
+function normalizeDate(str) {
+  const s = String(str || "").trim();
+  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (!m) return s.toUpperCase();
+  const d = m[1].padStart(2, "0");
+  const mo = m[2].padStart(2, "0");
+  const y = m[3].length === 2 ? "20" + m[3] : m[3];
+  return `${d}/${mo}/${y}`;
+}
+
+// Helper to detect blue text color hex (e.g. "0000FF")
+function isBlueColorHex(hex) {
+  const clean = String(hex || "").replace(/^#/, "").trim();
+  if (!/^[0-9A-Fa-f]{6}$/.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return b > 150 && b > r + 50 && b > g + 50;
+}
+
+// XML parser for EBS Exchange Docx ("Previous Bill Changes Goods Information"):
+// Extracts ONLY blue-colored Previous Bill rows (old bills deleted from EBS Daily Sales PDF).
+function parseExchangeDocx(xmlStr) {
+  const parser = new DOMParser();
+  const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
+  const pNodes = xmlDoc.getElementsByTagName("w:p");
+
+  const items = [];
+  for (let i = 0; i < pNodes.length; i++) {
+    const p = pNodes[i];
+    const rNodes = p.getElementsByTagName("w:r");
+    let lineStr = "";
+    let primaryColor = "";
+
+    for (let j = 0; j < rNodes.length; j++) {
+      const r = rNodes[j];
+      const tabs = r.getElementsByTagName("w:tab");
+      for (let t = 0; t < tabs.length; t++) lineStr += "\t";
+
+      let runText = "";
+      const tNodes = r.getElementsByTagName("w:t");
+      for (let t = 0; t < tNodes.length; t++) {
+        runText += tNodes[t].textContent || "";
+      }
+      lineStr += runText;
+
+      // Capture the color of the first non-empty text run (Sale Date / Bill Number)
+      if (!primaryColor && runText.trim()) {
+        const colorNodes = r.getElementsByTagName("w:color");
+        if (colorNodes.length > 0) {
+          primaryColor = colorNodes[0].getAttribute("w:val") || "";
+        }
+      }
+    }
+
+    lineStr = lineStr.trim();
+    if (!lineStr || !isBlueColorHex(primaryColor)) continue;
+
+    const parts = lineStr
+      .split("\t")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    // Data rows start with Sale Date (e.g. 07/12/2026) and have at least 7 tab columns:
+    // Sale Date | Bill Number | Goods Description | Barcode No. | StyleNo. | Unit Price | Unit Dis.. | Pay Type
+    if (parts.length >= 7 && /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(parts[0])) {
+      const saleDate = parts[0];
+      const billNo = parts[1] || "";
+      const goodsName = parts[2] || "";
+      const styleNo = parts[4] || "";
+      const priceNum = parseFloat((parts[5] || "").replace(/,/g, ""));
+      const disNum = parseFloat((parts[6] || "").replace(/,/g, ""));
+      const paymentType = (parts[7] || "BDT").trim();
+
+      items.push({
+        docSl: "EXCH",
+        saleDate: saleDate,
+        billNo: billNo,
+        goodsName: goodsName,
+        model: "",
+        barcode: styleNo,
+        unitPrice: isNaN(priceNum) ? parts[5] : priceNum,
+        discount: isNaN(disNum) ? parts[6] : disNum,
+        paymentType: paymentType,
+      });
+    }
+  }
+
+  return items;
+}
+
 // Helper to normalize model string (removes hyphens, spaces, punctuation for robust comparison)
 function normalizeCode(str) {
   return String(str || "")
@@ -682,109 +705,192 @@ function normalizeCode(str) {
     .toUpperCase();
 }
 
-// XML parser for docx paragraphs & tabs
-function parseDocxXml(xmlStr) {
-  const parser = new DOMParser();
-  const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
-  const pNodes = xmlDoc.getElementsByTagName("w:p");
+// PDF parser for Daily Sales Information PDF
+async function parseSalesPdf(pdfDoc) {
+  const items = [];
 
-  const lines = [];
-  for (let i = 0; i < pNodes.length; i++) {
-    const p = pNodes[i];
-    const rNodes = p.getElementsByTagName("w:r");
-    let lineStr = "";
+  for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+    const page = await pdfDoc.getPage(pageNum);
+    const textContent = await page.getTextContent();
 
-    for (let j = 0; j < rNodes.length; j++) {
-      const r = rNodes[j];
-      const tabs = r.getElementsByTagName("w:tab");
-      for (let t = 0; t < tabs.length; t++) lineStr += "\t";
+    const rawItems = textContent.items
+      .filter((it) => it.str && it.str.trim() !== "")
+      .map((it) => ({
+        x: it.transform[4],
+        y: it.transform[5],
+        str: it.str.trim(),
+      }));
 
-      const tNodes = r.getElementsByTagName("w:t");
-      for (let t = 0; t < tNodes.length; t++) {
-        lineStr += tNodes[t].textContent || "";
+    // Sort top-to-bottom (Y descending)
+    rawItems.sort((a, b) => b.y - a.y);
+
+    // Cluster items into visual rows (3.5pt Y tolerance handles minor baseline offsets across columns)
+    const rows = [];
+    for (const it of rawItems) {
+      let targetRow = null;
+      for (const row of rows) {
+        if (Math.abs(row.y - it.y) <= 3.5) {
+          targetRow = row;
+          break;
+        }
+      }
+      if (!targetRow) {
+        targetRow = { y: it.y, cells: [] };
+        rows.push(targetRow);
+      }
+      targetRow.cells.push(it);
+    }
+
+    for (const row of rows) {
+      row.cells.sort((a, b) => a.x - b.x);
+    }
+
+    // Default column X boundaries (calibrated to Daily Sales Information PDF layout)
+    let colX = {
+      billNo: 38,
+      goodsName: 83,
+      styleNo: 231,
+      unitPrice: 297,
+      uDis: 343,
+      paymentType: 374,
+      saleDate: 460,
+      saleTime: 515,
+    };
+
+    // Dynamically refine column boundaries from the table header row
+    for (const row of rows) {
+      const rowText = row.cells.map((c) => c.str.toLowerCase()).join(" ");
+      if (
+        rowText.includes("bill number") &&
+        rowText.includes("goods name") &&
+        rowText.includes("style no")
+      ) {
+        const findCol = (kw) =>
+          row.cells.find((c) => c.str.toLowerCase().includes(kw));
+        const cBill = findCol("bill number");
+        const cGoods = findCol("goods name");
+        const cStyle = findCol("style no");
+        const cPrice = findCol("unit price");
+        const cDis = findCol("u. dis");
+        const cPay = findCol("payment type");
+        const cDate = findCol("sale date");
+        const cTime = findCol("sale time");
+        if (cBill && cGoods && cStyle && cPrice && cDis && cPay && cDate) {
+          colX = {
+            billNo: cBill.x - 5,
+            goodsName: Math.min(cBill.x + 48, cGoods.x - 30),
+            styleNo: cStyle.x - 15,
+            unitPrice: cPrice.x - 10,
+            uDis: cDis.x - 10,
+            paymentType: (cDis.x + cPay.x) / 2,
+            saleDate: cDate.x - 8,
+            saleTime: cTime ? cTime.x - 8 : cDate.x + 45,
+          };
+        }
+        break;
       }
     }
-    lineStr = lineStr.trim();
-    if (lineStr) lines.push(lineStr);
-  }
 
-  const items = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const parts = line
-      .split("\t")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
+      const rowText = row.cells.map((c) => c.str).join(" ").trim();
+      const lowerText = rowText.toLowerCase();
 
-    // Identify sales data rows (having at least 5 tab fields, skipping table headers and summary totals)
-    if (
-      parts.length >= 5 &&
-      !line.toLowerCase().includes("bill number") &&
-      !line.toLowerCase().startsWith("sub total") &&
-      !line.toLowerCase().startsWith("total ")
-    ) {
-      let overflow = "";
-      // Check if next line is an overflow model code without tabs and not a summary line
+      // Skip headers, page numbers, and summary totals
       if (
-        i + 1 < lines.length &&
-        !lines[i + 1].includes("\t") &&
-        !lines[i + 1].toLowerCase().startsWith("sub total") &&
-        !lines[i + 1].toLowerCase().startsWith("total ")
+        lowerText.includes("daily sales information") ||
+        lowerText.includes("bill number") ||
+        lowerText.startsWith("from :") ||
+        lowerText.startsWith("to :") ||
+        lowerText.startsWith("easy -") ||
+        lowerText.startsWith("sub total") ||
+        lowerText.startsWith("total ") ||
+        /^page\s+\d+\s+of\s+\d+$/i.test(rowText)
       ) {
-        overflow = lines[i + 1];
-        i += 2;
-      } else {
-        i += 1;
+        continue;
       }
 
-      // If first part is numeric (the SL), offset the fields by 1
-      let offset = 0;
-      let docSlNumber = items.length + 1;
-      if (/^\d+$/.test(parts[0])) {
-        docSlNumber = parseInt(parts[0], 10);
-        offset = 1;
+      // Wrapped model line in the Goods Name column (e.g. "26941-CJHD", "26936-CTF (C)")
+      const isOverflowLine =
+        row.cells.length <= 2 &&
+        row.cells.every((c) => c.x >= colX.goodsName && c.x < colX.styleNo);
+
+      if (isOverflowLine && items.length > 0) {
+        const overflowText = row.cells.map((c) => c.str).join(" ").trim();
+        const prev = items[items.length - 1];
+        if (prev._hadSplitGoods) {
+          prev.model = (prev.model ? prev.model + " " : "") + overflowText;
+        } else {
+          prev.goodsName = prev.goodsName + (prev.model ? " " + prev.model : "");
+          prev.model = overflowText;
+          prev._hadSplitGoods = true;
+        }
+        continue;
       }
 
-      const billNo = parts[offset] || "";
-      const goodsField = parts[offset + 1] || "";
-      const styleNo = parts[offset + 2] || "";
-      const priceStr = parts[offset + 3] || "";
-      const disStr = parts[offset + 4] || "";
+      if (row.cells.length < 5) continue;
+
+      let billNo = "";
+      const goodsParts = [];
+      let styleNo = "";
+      let priceStr = "";
+      let disStr = "";
+      const payParts = [];
+      let saleDate = "";
+
+      for (const c of row.cells) {
+        if (c.x < colX.goodsName) {
+          billNo += (billNo ? " " : "") + c.str;
+        } else if (c.x < colX.styleNo) {
+          goodsParts.push(c.str);
+        } else if (c.x < colX.unitPrice) {
+          styleNo += (styleNo ? " " : "") + c.str;
+        } else if (c.x < colX.uDis) {
+          priceStr = c.str;
+        } else if (c.x < colX.paymentType) {
+          disStr = c.str;
+        } else if (c.x < colX.saleDate) {
+          payParts.push(c.str);
+        } else if (c.x < colX.saleTime) {
+          saleDate += (saleDate ? " " : "") + c.str;
+        }
+      }
+
+      const goodsField = goodsParts.join(" ").trim();
+      const paymentType = payParts.join(" ").trim();
+
+      if (!billNo && !styleNo && !goodsField) continue;
 
       let model = "";
       let goodsName = goodsField;
-
-      if (overflow) {
-        model = overflow.trim();
+      const tokens = goodsField.split(/\s+/);
+      if (tokens.length > 1) {
+        model = tokens[tokens.length - 1].trim();
+        goodsName = tokens.slice(0, -1).join(" ");
       } else {
-        // The last token of goodsField is the model primary key (e.g. EF-2529-CPH)
-        const tokens = goodsField.split(/\s+/);
-        if (tokens.length > 1) {
-          model = tokens[tokens.length - 1].trim();
-          goodsName = tokens.slice(0, -1).join(" ");
-        } else {
-          model = tokens[0] || "";
-        }
+        model = tokens[0] || "";
       }
 
       const priceNum = parseFloat(priceStr.replace(/,/g, ""));
       const disNum = parseFloat(disStr.replace(/,/g, ""));
-      const paymentType = (parts[offset + 5] || "").trim();
 
       items.push({
-        docSl: docSlNumber,
-        billNo: billNo,
+        docSl: items.length + 1,
+        saleDate: saleDate.trim(),
+        billNo: billNo.trim(),
         goodsName: goodsName,
         model: model,
-        barcode: styleNo,
+        barcode: styleNo.trim(),
         unitPrice: isNaN(priceNum) ? priceStr : priceNum,
         discount: isNaN(disNum) ? disStr : disNum,
         paymentType: paymentType,
+        _hadSplitGoods: false,
       });
-      continue;
     }
-    i++;
+  }
+
+  for (const it of items) {
+    delete it._hadSplitGoods;
   }
 
   return items;
@@ -801,8 +907,8 @@ function renderFilteredRows() {
 
   if (filterVal === "MATCHED") {
     filtered = comparisonRows.filter((r) => r.status === "MATCHED");
-  } else if (filterVal === "PDF_PLUGGED") {
-    filtered = comparisonRows.filter((r) => r.status === "PDF_PLUGGED");
+  } else if (filterVal === "EXCHANGED") {
+    filtered = comparisonRows.filter((r) => r.status === "EXCHANGED");
   } else if (filterVal === "PREFIX_MISMATCH") {
     filtered = comparisonRows.filter((r) => r.status === "PREFIX_MISMATCH");
   } else if (filterVal === "ONLINE_VAT") {
@@ -833,7 +939,7 @@ function renderPreview(rows) {
 
     let rowClass = "row-matched";
     let tagClass = "matched";
-    if (item.status === "PDF_PLUGGED") {
+    if (item.status === "EXCHANGED") {
       rowClass = "row-pdf-plugged";
       tagClass = "pdf-plugged";
     } else if (item.status === "PREFIX_MISMATCH") {
@@ -917,10 +1023,26 @@ function renderPreview(rows) {
       statusColContent += `<div><span class="badge-online-vat">Online-15% Vat</span></div>`;
     }
 
+    const excelInvDisplay =
+      item.excelInvoiceNo === "NOT MATCHED"
+        ? `<span class="unmatched-cell">NOT MATCHED</span>`
+        : item.excelInvoiceNo && item.excelInvoiceNo !== "-"
+          ? `<code>${escapeHtml(item.excelInvoiceNo)}</code>`
+          : `<span class="unmatched-cell">-</span>`;
+
+    const pdfBillDisplay =
+      item.pdfBillNo === "NOT MATCHED"
+        ? `<span class="unmatched-cell">NOT MATCHED</span>`
+        : item.pdfBillNo && item.pdfBillNo !== "-"
+          ? `<code>${escapeHtml(item.pdfBillNo)}</code>`
+          : `<span class="unmatched-cell">-</span>`;
+
     tr.innerHTML = `
       <td style="color: var(--text-secondary);">${i + 1}</td>
       <td style="font-weight: 700; color: var(--accent-blue); text-align: center;">${item.docSl !== "-" ? item.docSl : `<span class="unmatched-cell">-</span>`}</td>
       <td>${statusColContent}</td>
+      <td>${excelInvDisplay}</td>
+      <td style="background: rgba(56, 189, 248, 0.05);">${pdfBillDisplay}</td>
       <td style="font-weight: 600;">${escapeHtml(item.productName)}</td>
       <td>${modelDisplay}</td>
       <td><code>${escapeHtml(item.barcode)}</code></td>
@@ -960,7 +1082,7 @@ function renderPreview(rows) {
       const dVal = (r.docDiscount !== "NOT MATCHED" && r.docDiscount !== "-") ? (typeof r.docDiscount === "number" ? r.docDiscount : parseFloat(String(r.docDiscount).replace(/,/g, "")) || 0) : 0;
       const netVal = pVal - dVal;
       const pType = (r.docPaymentType || "").trim().toUpperCase();
-      if (pType === "BDT") {
+      if (pType === "BDT" || pType === "CASH") {
         rowDocCash += netVal;
       } else if (pType) {
         rowDocCard += netVal;
@@ -971,7 +1093,7 @@ function renderPreview(rows) {
   if (previewTableFoot) {
     previewTableFoot.innerHTML = `
       <tr>
-        <td colspan="6" class="total-label">TOTAL / SUM (${rows.length} rows)</td>
+        <td colspan="8" class="total-label">TOTAL / SUM (${rows.length} rows)</td>
         <td class="sum-value">${sumUnitPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
         <td class="sum-value">${sumDocUnitPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
         <td class="sum-diff">${sumPriceDiff > 0 ? "+" : ""}${sumPriceDiff.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
@@ -980,7 +1102,7 @@ function renderPreview(rows) {
         <td class="sum-diff">${sumDiscDiff > 0 ? "+" : ""}${sumDiscDiff.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
       </tr>
       <tr class="footer-payment-row">
-        <td colspan="6" class="total-label" style="color: #94a3b8;">DOC PAYMENT BREAKDOWN:</td>
+        <td colspan="8" class="total-label" style="color: #94a3b8;">DOC PAYMENT BREAKDOWN:</td>
         <td colspan="3">
           <span class="payment-tag-cash">💵 Doc Cash (BDT): ${rowDocCash.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
         </td>
@@ -1005,6 +1127,8 @@ downloadBtn.addEventListener("click", () => {
     return {
       Status: statusText,
       "Doc SL": r.docSl,
+      "Excel Invoice": r.excelInvoiceNo,
+      "PDF Bill No.": r.pdfBillNo,
       "Product Name": r.productName,
       Model: r.model,
       Barcode: r.barcode,
@@ -1038,6 +1162,8 @@ downloadBtn.addEventListener("click", () => {
   exportData.push({
     Status: "TOTAL SUM",
     "Doc SL": "",
+    "Excel Invoice": "",
+    "PDF Bill No.": "",
     "Product Name": "",
     Model: "",
     Barcode: "",
@@ -1058,7 +1184,7 @@ downloadBtn.addEventListener("click", () => {
       const dVal = (r.docDiscount !== "NOT MATCHED" && r.docDiscount !== "-") ? (typeof r.docDiscount === "number" ? r.docDiscount : parseFloat(String(r.docDiscount).replace(/,/g, "")) || 0) : 0;
       const netVal = pVal - dVal;
       const pType = (r.docPaymentType || "").trim().toUpperCase();
-      if (pType === "BDT") {
+      if (pType === "BDT" || pType === "CASH") {
         expDocCash += netVal;
       } else if (pType) {
         expDocCard += netVal;
@@ -1069,6 +1195,8 @@ downloadBtn.addEventListener("click", () => {
   exportData.push({
     Status: "DOC CASH (BDT)",
     "Doc SL": "",
+    "Excel Invoice": "",
+    "PDF Bill No.": "",
     "Product Name": "",
     Model: "",
     Barcode: "",
@@ -1083,6 +1211,8 @@ downloadBtn.addEventListener("click", () => {
   exportData.push({
     Status: "DOC CARD (OTHER)",
     "Doc SL": "",
+    "Excel Invoice": "",
+    "PDF Bill No.": "",
     "Product Name": "",
     Model: "",
     Barcode: "",
@@ -1100,6 +1230,8 @@ downloadBtn.addEventListener("click", () => {
   worksheet["!cols"] = [
     { wch: 14 }, // Status
     { wch: 10 }, // Doc SL
+    { wch: 22 }, // Excel Invoice
+    { wch: 14 }, // PDF Bill No.
     { wch: 28 }, // Product Name
     { wch: 18 }, // Model
     { wch: 18 }, // Barcode

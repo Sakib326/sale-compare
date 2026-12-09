@@ -13,9 +13,9 @@
     />
     <!-- SheetJS CDN -->
     <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
-    <!-- JSZip CDN for reading docx directly in browser -->
+    <!-- JSZip CDN for reading Exchange .docx directly in browser -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-    <!-- PDF.js CDN for reading exchange report pdf directly in browser -->
+    <!-- PDF.js CDN for reading PDFs directly in browser -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <link rel="stylesheet" href="style.css" />
   </head>
@@ -26,13 +26,13 @@
       <header class="app-header">
         <div class="badge">Sales Comparison & Reconciliation Engine</div>
         <h1>
-          Sales Ledger &amp; Docx <span class="gradient-text">Comparator</span>
+          Sales Ledger &amp; Sales PDF <span class="gradient-text">Comparator</span>
         </h1>
         <p class="subtitle">
-          Upload <strong>Excel Ledger (.xlsx)</strong>,
-          <strong>Word Document (.docx)</strong>, and optionally
-          <strong>Exchange Report (.pdf)</strong>. Compares Excel vs Doc, then plugs
-          <strong>NEW type</strong> items from the PDF into any Excel unmatched items.
+          Upload <strong>POS Excel Ledger (.xlsx)</strong>,
+          <strong>EBS Daily Sales PDF (.pdf)</strong>, and optionally
+          <strong>EBS Exchange Doc (.docx)</strong>. Merges blue deleted bills from the Exchange Doc when
+          <strong>Sale Date matches</strong>, and detects <strong>Exchanged</strong> items (<code>Quantity &lt; 0</code>) in POS Excel.
         </p>
       </header>
 
@@ -60,7 +60,7 @@
             </svg>
           </div>
           <div class="card-content">
-            <h3>1. Upload Excel File (.xlsx)</h3>
+            <h3>1. Upload POS Excel File (.xlsx)</h3>
             <p>
               Sales Ledger with Product Name, Model, Barcode, Qty, Price
             </p>
@@ -72,7 +72,7 @@
           </div>
         </div>
 
-        <!-- Docx Uploader Card -->
+        <!-- Daily Sales PDF Uploader Card -->
         <div class="upload-card" id="docDropZone">
           <div class="card-icon doc-icon">
             <svg
@@ -95,20 +95,20 @@
             </svg>
           </div>
           <div class="card-content">
-            <h3>2. Upload Word Document (.docx)</h3>
+            <h3>2. Upload EBS Daily Sales PDF (.pdf)</h3>
             <p>
-              Daily Sales Information with Goods Name, Style, Unit Price
+              Daily Sales Information with Goods Name, Style No., Unit Price
             </p>
             <label for="docInput" class="file-label secondary" id="docLabel">
-              <span id="docFileName">Choose Docx File</span>
+              <span id="docFileName">Choose Sales PDF</span>
             </label>
-            <input type="file" id="docInput" accept=".docx" />
+            <input type="file" id="docInput" accept=".pdf" />
             <div class="file-status" id="docStatus">No file selected</div>
           </div>
         </div>
 
-        <!-- PDF Uploader Card -->
-        <div class="upload-card" id="pdfDropZone">
+        <!-- EBS Exchange Docx Uploader Card -->
+        <div class="upload-card" id="exchDropZone">
           <div class="card-icon pdf-icon">
             <svg
               width="32"
@@ -128,15 +128,15 @@
             </svg>
           </div>
           <div class="card-content">
-            <h3>3. Upload Exchange PDF (.pdf)</h3>
+            <h3>3. Upload EBS Exchange Doc (.docx)</h3>
             <p>
-              Exchange Report (Plugs "NEW" type items to Excel unmatched)
+              Previous Bill Changes (Merges blue deleted bills if Sale Date matches)
             </p>
-            <label for="pdfInput" class="file-label pdf-btn" id="pdfLabel">
-              <span id="pdfFileName">Choose PDF File</span>
+            <label for="exchInput" class="file-label pdf-btn" id="exchLabel">
+              <span id="exchFileName">Choose Exchange Docx</span>
             </label>
-            <input type="file" id="pdfInput" accept=".pdf" />
-            <div class="file-status" id="pdfStatus">Optional file</div>
+            <input type="file" id="exchInput" accept=".docx" />
+            <div class="file-status" id="exchStatus">Optional file</div>
           </div>
         </div>
       </div>
@@ -200,8 +200,8 @@
           </div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">PDF Plugged (NEW)</div>
-          <div class="stat-value pdf-plugged-color" id="pdfPluggedCount">
+          <div class="stat-label">Exchanged (Qty &lt; 0)</div>
+          <div class="stat-value pdf-plugged-color" id="exchangedCount">
             0
           </div>
         </div>
@@ -230,7 +230,7 @@
             ><span class="legend-badge legend-matched"></span> Matched in Both</span
           >
           <span class="legend-item"
-            ><span class="legend-badge legend-pdf"></span> Plugged from PDF (NEW)</span
+            ><span class="legend-badge legend-pdf"></span> Exchanged (POS Qty &lt; 0)</span
           >
           <span class="legend-item"
             ><span class="legend-badge legend-warning"></span> Prefix Mismatch (Warning)</span
@@ -250,7 +250,7 @@
           <select id="statusFilter">
             <option value="ALL">Show All Rows</option>
             <option value="MATCHED">Matched Only</option>
-            <option value="PDF_PLUGGED">PDF Plugged Only (NEW)</option>
+            <option value="EXCHANGED">Exchanged Only (Qty &lt; 0)</option>
             <option value="PREFIX_MISMATCH">Prefix Mismatch (Warnings)</option>
             <option value="ONLINE_VAT">Online-15% Vat (Price Diff > 1)</option>
             <option value="UNMATCHED">Unmatched Only (Excel &amp; Doc)</option>
@@ -270,7 +270,7 @@
           <div>
             <h2>Final Result Comparison Table</h2>
             <p>
-              Columns: Status | Product Name | Model | Barcode | Unit price |
+              Columns: Status | Excel Invoice | PDF Bill No. | Product Name | Model | Barcode | Unit price |
               doc u. price | Price Diff | Discount | doc discount | Disc Diff
             </p>
           </div>
@@ -284,6 +284,8 @@
                 <th>#</th>
                 <th class="col-highlight">Doc SL</th>
                 <th>Status</th>
+                <th>Excel Invoice</th>
+                <th class="col-highlight">PDF Bill No.</th>
                 <th>Product Name</th>
                 <th>Model (Key 1)</th>
                 <th>Barcode / Style No. (Key 2)</th>

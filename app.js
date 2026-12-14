@@ -698,6 +698,28 @@ function parseExchangeDocx(xmlStr) {
   return items;
 }
 
+// Join PDF text cells without inserting spaces around hyphens, slashes, or inner parentheses
+function joinPdfCells(cells) {
+  let out = "";
+  for (let i = 0; i < cells.length; i++) {
+    const cur = cells[i].str;
+    if (i === 0) {
+      out = cur;
+    } else {
+      const prev = cells[i - 1].str;
+      const noSpace =
+        cur === "-" ||
+        prev.endsWith("-") ||
+        cur === "/" ||
+        prev.endsWith("/") ||
+        cur.startsWith(")") ||
+        prev.endsWith("(");
+      out += (noSpace ? "" : " ") + cur;
+    }
+  }
+  return out.trim();
+}
+
 // Helper to normalize model string (removes hyphens, spaces, punctuation for robust comparison)
 function normalizeCode(str) {
   return String(str || "")
@@ -767,14 +789,17 @@ async function parseSalesPdf(pdfDoc) {
       ) {
         const findCol = (kw) =>
           row.cells.find((c) => c.str.toLowerCase().includes(kw));
-        const cBill = findCol("bill number");
-        const cGoods = findCol("goods name");
-        const cStyle = findCol("style no");
-        const cPrice = findCol("unit price");
-        const cDis = findCol("u. dis");
-        const cPay = findCol("payment type");
-        const cDate = findCol("sale date");
-        const cTime = findCol("sale time");
+        const cBill = findCol("bill");
+        const cGoods = findCol("goods");
+        const cStyle = findCol("style");
+        const cPrice = findCol("unit");
+        const cDis = findCol("u.");
+        const cPay = findCol("payment");
+        const saleCols = row.cells.filter((c) =>
+          c.str.toLowerCase().includes("sale")
+        );
+        const cDate = saleCols[0] || findCol("date");
+        const cTime = saleCols[1] || findCol("time");
         if (cBill && cGoods && cStyle && cPrice && cDis && cPay && cDate) {
           colX = {
             billNo: cBill.x - 5,
@@ -812,11 +837,11 @@ async function parseSalesPdf(pdfDoc) {
 
       // Wrapped model line in the Goods Name column (e.g. "26941-CJHD", "26936-CTF (C)")
       const isOverflowLine =
-        row.cells.length <= 2 &&
+        row.cells.length > 0 &&
         row.cells.every((c) => c.x >= colX.goodsName && c.x < colX.styleNo);
 
       if (isOverflowLine && items.length > 0) {
-        const overflowText = row.cells.map((c) => c.str).join(" ").trim();
+        const overflowText = joinPdfCells(row.cells);
         const prev = items[items.length - 1];
         if (prev._hadSplitGoods) {
           prev.model = (prev.model ? prev.model + " " : "") + overflowText;
@@ -831,7 +856,7 @@ async function parseSalesPdf(pdfDoc) {
       if (row.cells.length < 5) continue;
 
       let billNo = "";
-      const goodsParts = [];
+      const goodsCells = [];
       let styleNo = "";
       let priceStr = "";
       let disStr = "";
@@ -842,7 +867,7 @@ async function parseSalesPdf(pdfDoc) {
         if (c.x < colX.goodsName) {
           billNo += (billNo ? " " : "") + c.str;
         } else if (c.x < colX.styleNo) {
-          goodsParts.push(c.str);
+          goodsCells.push(c);
         } else if (c.x < colX.unitPrice) {
           styleNo += (styleNo ? " " : "") + c.str;
         } else if (c.x < colX.uDis) {
@@ -856,7 +881,7 @@ async function parseSalesPdf(pdfDoc) {
         }
       }
 
-      const goodsField = goodsParts.join(" ").trim();
+      const goodsField = joinPdfCells(goodsCells);
       const paymentType = payParts.join(" ").trim();
 
       if (!billNo && !styleNo && !goodsField) continue;
@@ -894,6 +919,28 @@ async function parseSalesPdf(pdfDoc) {
   }
 
   return items;
+}
+
+// Join PDF text cells without inserting spaces around hyphens, slashes, or inner parentheses
+function joinPdfCells(cells) {
+  let out = "";
+  for (let i = 0; i < cells.length; i++) {
+    const cur = cells[i].str;
+    if (i === 0) {
+      out = cur;
+    } else {
+      const prev = cells[i - 1].str;
+      const noSpace =
+        cur === "-" ||
+        prev.endsWith("-") ||
+        cur === "/" ||
+        prev.endsWith("/") ||
+        cur.startsWith(")") ||
+        prev.endsWith("(");
+      out += (noSpace ? "" : " ") + cur;
+    }
+  }
+  return out.trim();
 }
 
 // Filter handling

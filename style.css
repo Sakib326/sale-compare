@@ -949,10 +949,32 @@ tfoot tr.footer-payment-row td {
 .suggestions-impact-bar {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
+  gap: 10px;
   padding: 14px 24px;
   background: rgba(15, 23, 42, 0.35);
   border-bottom: 1px solid var(--card-border);
+}
+
+.suggestions-final-banner {
+  padding: 12px 24px;
+  background: rgba(56, 189, 248, 0.08);
+  border-bottom: 1px solid var(--card-border);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.suggestions-final-banner strong.pos {
+  color: #34d399;
+}
+
+.suggestions-final-banner strong.neg {
+  color: #fb7185;
 }
 
 @media (max-width: 700px) {

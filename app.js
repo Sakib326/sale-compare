@@ -71,9 +71,13 @@ const suggestionsSection = document.getElementById("suggestionsSection");
 const suggestionsList = document.getElementById("suggestionsList");
 const suggestionsCountBadge = document.getElementById("suggestionsCountBadge");
 const suggestionsSummary = document.getElementById("suggestionsSummary");
+const finalDeleteChangeEl = document.getElementById("finalDeleteChange");
+const finalAddChangeEl = document.getElementById("finalAddChange");
+const finalEditChangeEl = document.getElementById("finalEditChange");
 const finalCashChangeEl = document.getElementById("finalCashChange");
 const finalCardChangeEl = document.getElementById("finalCardChange");
 const finalAmountChangeEl = document.getElementById("finalAmountChange");
+const suggestionsFinalBanner = document.getElementById("suggestionsFinalBanner");
 
 // Event Listeners
 excelInput.addEventListener("change", (e) => {
@@ -548,6 +552,10 @@ function executeComparison() {
     excelItems,
   });
 
+  const posPositiveTotal = excelItems.reduce((acc, e) => acc + (!e.isExchanged ? (Number(e.unitPrice) || 0) : 0), 0);
+  const posReturnTotal = excelItems.reduce((acc, e) => acc + (e.isExchanged ? (Number(e.unitPrice) || 0) : 0), 0);
+  const posNetTotal = posPositiveTotal + posReturnTotal;
+
   viewState = {
     CARD: cardResult.rows,
     CASH: cashResult.rows,
@@ -555,6 +563,12 @@ function executeComparison() {
     posExchange: posExchange,
     ebsExchange: ebsExchange,
     suggestions: suggestions,
+    posTotals: {
+      positive: Math.round(posPositiveTotal * 100) / 100,
+      returns: Math.round(posReturnTotal * 100) / 100,
+      net: Math.round(posNetTotal * 100) / 100,
+      ebsMerged: Math.round((totalDocCash + totalDocCard) * 100) / 100,
+    },
     stats: {
       CARD: {
         matched: cardResult.matchedCount,
@@ -890,6 +904,7 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
           suggestions.push({
             severity: "warn",
             badge: "Payment Mode Fix",
+            actionKind: "PAYMODE",
             scopeLabel: `${xlMode} → ${docMode}`,
             screens: ["CARD", "CASH", "ALL"],
             title: `Edit Invoice ${xl.excelInvoiceNo} in Easy POS: Change ${xlMode} → ${docMode}`,
@@ -948,6 +963,7 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
       suggestions.push({
         severity: "action",
         badge: "Void / Return in Easy POS",
+        actionKind: "DELETE",
         scopeLabel: xl.isExchangeInvoice ? `${scope} · Exchange` : scope,
         screens,
         title: `Edit or Return 1 pc in Easy POS: ${xl.excelInvoiceNo} (${xl.productName})`,
@@ -976,22 +992,24 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
         suggestions.push({
           severity: "warn",
           badge: "Exchange Sync (Blue Old Bill)",
+          actionKind: "ADD",
           scopeLabel: `${scope} · Exchange`,
           screens: [scope, "EXCHANGE", "ALL"],
-          title: `Check Exchange History in Easy POS for EBS ${doc.pdfBillNo} (${doc.productName})`,
-          detail: `EBS Exchange Doc shows old bill ${doc.pdfBillNo} (${doc.barcode}, Price: ${doc.docUnitPrice}, ${doc.docPaymentType || scope}) was sold and exchanged on the same date, but no matching sale exists in Easy POS. Check if Easy POS skipped billing this item before exchanging, or returned a different barcode.`,
-          invoice: "Missing in POS",
+          title: `Add / Sync Old Bill in Easy POS: EBS ${doc.pdfBillNo} (${doc.productName})`,
+          detail: `EBS Exchange Doc shows old bill ${doc.pdfBillNo} (${doc.barcode}, Price: ${doc.docUnitPrice}, ${doc.docPaymentType || scope}) was sold and exchanged on the same date, and is missing from Easy POS. Add/sync this sale (or update the exchange return barcode) in Easy POS.`,
+          invoice: "Add / Sync in POS",
           ebsRef: doc.pdfBillNo,
           amount: doc.docUnitPrice,
-          cashDelta: 0,
-          cardDelta: 0,
-          netDelta: 0,
-          changeLabel: "0.00 (Verify Exchange)",
+          cashDelta: scope === "CASH" ? docNet : 0,
+          cardDelta: scope === "CARD" ? docNet : 0,
+          netDelta: docNet,
+          changeLabel: `+${docNet.toFixed(2)} (${scope})`,
         });
       } else {
         suggestions.push({
           severity: "action",
           badge: "Add Bill in Easy POS",
+          actionKind: "ADD",
           scopeLabel: scope,
           screens: [scope, "ALL"],
           title: `Add Missing Sale in Easy POS: EBS Bill ${doc.pdfBillNo} (${doc.productName})`,
@@ -1024,6 +1042,7 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
         suggestions.push({
           severity: "warn",
           badge: r.isOnlineVat ? "Price / Online VAT Check" : "Price / Discount Fix",
+          actionKind: "EDIT",
           scopeLabel: scope,
           screens: [scope, "ALL"],
           title: `Check/Edit Invoice ${r.excelInvoiceNo} in Easy POS (${r.productName})`,
@@ -1088,15 +1107,34 @@ function renderSuggestions() {
   suggestionsSection.style.display = "block";
   suggestionsList.innerHTML = "";
 
+  let totalDeleteDelta = 0;
+  let totalAddDelta = 0;
+  let totalEditDelta = 0;
   let totalCashDelta = 0;
   let totalCardDelta = 0;
   let totalNetDelta = 0;
   for (const s of visible) {
+    const nd = Number(s.netDelta) || 0;
+    if (s.actionKind === "DELETE") totalDeleteDelta += nd;
+    else if (s.actionKind === "ADD") totalAddDelta += nd;
+    else if (s.actionKind === "EDIT") totalEditDelta += nd;
     totalCashDelta += Number(s.cashDelta) || 0;
     totalCardDelta += Number(s.cardDelta) || 0;
-    totalNetDelta += Number(s.netDelta) || 0;
+    totalNetDelta += nd;
   }
 
+  if (finalDeleteChangeEl) {
+    finalDeleteChangeEl.textContent = formatDeltaValue(totalDeleteDelta);
+    applyDeltaClass(finalDeleteChangeEl, totalDeleteDelta);
+  }
+  if (finalAddChangeEl) {
+    finalAddChangeEl.textContent = formatDeltaValue(totalAddDelta);
+    applyDeltaClass(finalAddChangeEl, totalAddDelta);
+  }
+  if (finalEditChangeEl) {
+    finalEditChangeEl.textContent = formatDeltaValue(totalEditDelta);
+    applyDeltaClass(finalEditChangeEl, totalEditDelta);
+  }
   if (finalCashChangeEl) {
     finalCashChangeEl.textContent = formatDeltaValue(totalCashDelta);
     applyDeltaClass(finalCashChangeEl, totalCashDelta);
@@ -1108,6 +1146,28 @@ function renderSuggestions() {
   if (finalAmountChangeEl) {
     finalAmountChangeEl.textContent = formatDeltaValue(totalNetDelta);
     applyDeltaClass(finalAmountChangeEl, totalNetDelta);
+  }
+
+  if (suggestionsFinalBanner) {
+    const pt = viewState.posTotals || { positive: 0, returns: 0, net: 0, ebsMerged: 0 };
+    const afterPos = Math.round((pt.positive + totalNetDelta) * 100) / 100;
+    const afterNet = Math.round((pt.net + totalNetDelta) * 100) / 100;
+    const fmt = (n) => Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const roundedNet = Math.round(totalNetDelta * 100) / 100;
+    const dirWord = roundedNet > 0 ? "INCREASES" : roundedNet < 0 ? "DECREASES" : "STAYS UNCHANGED";
+    const dirClass = roundedNet > 0 ? "pos" : roundedNet < 0 ? "neg" : "";
+
+    suggestionsFinalBanner.style.display = "flex";
+    suggestionsFinalBanner.innerHTML = `
+      <span>
+        After all edits (Delete ${formatDeltaValue(totalDeleteDelta)} · Add ${formatDeltaValue(totalAddDelta)} · Edit ${formatDeltaValue(totalEditDelta)}):
+        Easy POS Total Sale <strong class="${dirClass}">${dirWord} by ${formatDeltaValue(roundedNet)}</strong>
+      </span>
+      <span style="font-family: monospace; font-size: 0.85rem; color: #94a3b8;">
+        POS Sales: ${fmt(pt.positive)} → <strong style="color:#f8fafc;">${fmt(afterPos)}</strong>
+        ${pt.returns !== 0 ? ` | Net (after returns): ${fmt(pt.net)} → <strong style="color:#f8fafc;">${fmt(afterNet)}</strong>` : ""}
+      </span>
+    `;
   }
 
   if (suggestionsCountBadge) {

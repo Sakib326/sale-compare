@@ -5,8 +5,18 @@ let docFile = null;
 let docFileName = "";
 let docItems = null;
 let exchangeDocItems = [];
+let rawExchangeDocData = { rows: [] };
 let alignedDocxBlob = null;
 let alignedDocxFileName = "";
+let activeView = "CARD";
+let viewState = {
+  CARD: [],
+  CASH: [],
+  ALL: [],
+  posExchange: [],
+  ebsExchange: [],
+  stats: {},
+};
 let comparisonRows = [];
 
 // DOM Elements
@@ -43,6 +53,19 @@ const previewTableBody = document.getElementById("previewTableBody");
 const previewTableFoot = document.getElementById("previewTableFoot");
 const previewCountBadge = document.getElementById("previewCountBadge");
 
+const viewTabs = document.getElementById("viewTabs");
+const tabBadgeCard = document.getElementById("tabBadgeCard");
+const tabBadgeCash = document.getElementById("tabBadgeCash");
+const tabBadgeExchange = document.getElementById("tabBadgeExchange");
+const tabBadgeAll = document.getElementById("tabBadgeAll");
+
+const exchangeSection = document.getElementById("exchangeSection");
+const exchangeCountBadge = document.getElementById("exchangeCountBadge");
+const posExchangeBody = document.getElementById("posExchangeBody");
+const posExchangeFoot = document.getElementById("posExchangeFoot");
+const ebsExchangeBody = document.getElementById("ebsExchangeBody");
+const ebsExchangeFoot = document.getElementById("ebsExchangeFoot");
+
 // Event Listeners
 excelInput.addEventListener("change", (e) => {
   const file = e.target.files[0];
@@ -65,6 +88,15 @@ setupDragAndDrop(excelDropZone, handleExcelFile);
 setupDragAndDrop(docDropZone, handleDocFile);
 if (exchDropZone) {
   setupDragAndDrop(exchDropZone, handleExchangeDocFile);
+}
+
+if (viewTabs) {
+  viewTabs.addEventListener("click", (e) => {
+    const btn = e.target.closest(".view-tab");
+    if (!btn) return;
+    const view = btn.getAttribute("data-view");
+    if (view) switchView(view);
+  });
 }
 
 if (downloadAlignedDocBtn) {
@@ -180,6 +212,7 @@ function handleExchangeDocFile(file) {
       const zip = await JSZip.loadAsync(e.target.result);
       const docXml = await zip.file("word/document.xml").async("text");
       const parsedData = extractExchangeDocxData(docXml);
+      rawExchangeDocData = parsedData;
       alignedDocxBlob = await buildAlignedExchangeDocx(zip, docXml, parsedData);
       exchangeDocItems = parsedData.rows
         .filter((r) => r.type === "BLUE")
@@ -202,6 +235,7 @@ function handleExchangeDocFile(file) {
       }
     } catch (err) {
       exchangeDocItems = [];
+      rawExchangeDocData = { rows: [] };
       alignedDocxBlob = null;
       if (downloadAlignedDocBtn) downloadAlignedDocBtn.style.display = "none";
       if (exchStatus) {
@@ -241,6 +275,10 @@ function executeComparison() {
     discount: -1,
     billDiscount: -1,
     subTotal: -1,
+    paymentCash: -1,
+    paymentPos: -1,
+    paymentMfs: -1,
+    refundCredit: -1,
   };
 
   for (let r = 0; r < Math.min(rawRows.length, 15); r++) {
@@ -263,6 +301,10 @@ function executeComparison() {
         else if (col === "discount" || col === "dis") colIndices.discount = idx;
         else if (col === "bill discount" || col === "billdiscount") colIndices.billDiscount = idx;
         else if (col === "sub total" || col === "subtotal") colIndices.subTotal = idx;
+        else if (col === "payment cash") colIndices.paymentCash = idx;
+        else if (col === "payment pos") colIndices.paymentPos = idx;
+        else if (col === "payment mfs") colIndices.paymentMfs = idx;
+        else if (col === "paid by refund credit") colIndices.refundCredit = idx;
       });
       break;
     }
@@ -323,6 +365,11 @@ function executeComparison() {
       ? (typeof row[colIndices.subTotal] === "number" ? row[colIndices.subTotal] : parseFloat(String(row[colIndices.subTotal]).replace(/,/g, "")) || 0)
       : (unitPriceNum * qty);
 
+    const parseMoney = (idx) => {
+      if (idx === -1 || row[idx] === undefined) return 0;
+      return typeof row[idx] === "number" ? row[idx] : parseFloat(String(row[idx]).replace(/,/g, "")) || 0;
+    };
+
     rawExcelRows.push({
       invoiceGroup: currentInvoiceGroup,
       invoiceNo: currentInvoiceNo,
@@ -334,16 +381,36 @@ function executeComparison() {
       lineDiscountNum: lineDiscountNum,
       lineBillDiscountNum: lineBillDiscountNum,
       lineSubTotalNum: lineSubTotalNum,
+      paymentCashNum: parseMoney(colIndices.paymentCash),
+      paymentPosNum: parseMoney(colIndices.paymentPos),
+      paymentMfsNum: parseMoney(colIndices.paymentMfs),
+      refundCreditNum: parseMoney(colIndices.refundCredit),
     });
   }
 
-  // Calculate total Bill Discount and total SubTotal per invoice group (positive sale rows only)
+  // Stop before Summary rows at the bottom (which have no Product Name / Barcode, already skipped,
+  // and compute invoice-level payment totals & exchange flags)
   const invoiceStats = {};
   for (const item of rawExcelRows) {
-    if (item.isExchanged) continue;
     const grp = item.invoiceGroup;
     if (!invoiceStats[grp]) {
-      invoiceStats[grp] = { totalBillDiscount: 0, totalSubTotal: 0 };
+      invoiceStats[grp] = {
+        totalBillDiscount: 0,
+        totalSubTotal: 0,
+        paymentCash: 0,
+        paymentPos: 0,
+        paymentMfs: 0,
+        refundCredit: 0,
+        hasReturnRow: false,
+      };
+    }
+    invoiceStats[grp].paymentCash += item.paymentCashNum;
+    invoiceStats[grp].paymentPos += item.paymentPosNum;
+    invoiceStats[grp].paymentMfs += item.paymentMfsNum;
+    invoiceStats[grp].refundCredit += item.refundCreditNum;
+    if (item.isExchanged) {
+      invoiceStats[grp].hasReturnRow = true;
+      continue;
     }
     if (item.lineBillDiscountNum > 0) {
       invoiceStats[grp].totalBillDiscount += item.lineBillDiscountNum;
@@ -391,6 +458,10 @@ function executeComparison() {
       ? -Math.abs(totalUnitDiscount)
       : totalUnitDiscount;
 
+    const cardPaid = grpStats.paymentPos + grpStats.paymentMfs;
+    const paymentMode = cardPaid > 0 && cardPaid >= grpStats.paymentCash ? "CARD" : "CASH";
+    const isExchangeInvoice = grpStats.refundCredit > 0 || grpStats.hasReturnRow;
+
     for (let i = 0; i < item.qty; i++) {
       excelItems.push({
         invoiceNo: item.invoiceNo,
@@ -401,6 +472,9 @@ function executeComparison() {
         discount: effectiveDiscount,
         isExchanged: item.isExchanged,
         rawQty: item.rawQty,
+        paymentMode: paymentMode,
+        isExchangeInvoice: isExchangeInvoice,
+        refundCredit: i === 0 ? grpStats.refundCredit : 0,
       });
     }
   }
@@ -421,19 +495,117 @@ function executeComparison() {
   });
   const effectiveDocItems = [...docItems, ...mergedBlueItems];
 
-  // 3. Comparison & Matching by Model
-  // Match key: Model (normalized uppercase)
-  const docUsed = new Array(effectiveDocItems.length).fill(false);
+  const getEbsMode = (paymentType) => {
+    const pType = (paymentType || "").trim().toUpperCase();
+    return !pType || pType === "BDT" || pType === "CASH" ? "CASH" : "CARD";
+  };
+
+  // 3. Run bucketed comparisons for CARD and CASH separately
+  const cardXl = excelItems.filter((e) => e.paymentMode === "CARD");
+  const cashXl = excelItems.filter((e) => e.paymentMode === "CASH");
+  const cardDoc = effectiveDocItems.filter((d) => getEbsMode(d.paymentType) === "CARD");
+  const cashDoc = effectiveDocItems.filter((d) => getEbsMode(d.paymentType) === "CASH");
+
+  const cardResult = runBucketComparison(cardXl, cardDoc);
+  const cashResult = runBucketComparison(cashXl, cashDoc);
+  const allRows = [...cardResult.rows, ...cashResult.rows];
+
+  // Build Exchange screen data (POS Exchange invoices + EBS Exchange Doc rows)
+  const posExchange = excelItems.filter((e) => e.isExchangeInvoice);
+  const ebsExchange = (rawExchangeDocData.rows || []).map((r) => ({
+    ...r,
+    dateMatched: ebsSaleDates.has(normalizeDate(r.saleDate)),
+    inPdf: pdfBillNos.has((r.billNo || "").trim().toUpperCase()),
+  }));
+
+  const sumDocBucket = (items) => {
+    let total = 0;
+    for (const d of items) {
+      const p = typeof d.unitPrice === "number" ? d.unitPrice : parseFloat(String(d.unitPrice).replace(/,/g, "")) || 0;
+      const disc = typeof d.discount === "number" ? d.discount : parseFloat(String(d.discount).replace(/,/g, "")) || 0;
+      total += p - disc;
+    }
+    return total;
+  };
+
+  const totalDocCash = sumDocBucket(cashDoc);
+  const totalDocCard = sumDocBucket(cardDoc);
+
+  viewState = {
+    CARD: cardResult.rows,
+    CASH: cashResult.rows,
+    ALL: allRows,
+    posExchange: posExchange,
+    ebsExchange: ebsExchange,
+    stats: {
+      CARD: {
+        matched: cardResult.matchedCount,
+        excelOnly: cardResult.excelUnmatchedCount,
+        docOnly: cardResult.docUnmatchedCount,
+        exchanged: cardResult.exchangedCount,
+        docCash: 0,
+        docCard: totalDocCard,
+        totalRows: cardResult.rows.length,
+      },
+      CASH: {
+        matched: cashResult.matchedCount,
+        excelOnly: cashResult.excelUnmatchedCount,
+        docOnly: cashResult.docUnmatchedCount,
+        exchanged: cashResult.exchangedCount,
+        docCash: totalDocCash,
+        docCard: 0,
+        totalRows: cashResult.rows.length,
+      },
+      EXCHANGE: {
+        matched: ebsExchange.filter((r) => r.type === "BLUE" && r.dateMatched).length,
+        excelOnly: posExchange.filter((r) => !r.isExchanged).length,
+        docOnly: ebsExchange.filter((r) => r.type === "YELLOW").length,
+        exchanged: posExchange.filter((r) => r.isExchanged).length,
+        docCash: posExchange.reduce((acc, r) => acc + (Number(r.unitPrice) || 0), 0),
+        docCard: ebsExchange.reduce((acc, r) => {
+          const val = Number(r.unitPrice) || 0;
+          return acc + (r.type === "YELLOW" ? val : -val);
+        }, 0),
+        totalRows: posExchange.length + ebsExchange.length,
+      },
+      ALL: {
+        matched: cardResult.matchedCount + cashResult.matchedCount,
+        excelOnly: cardResult.excelUnmatchedCount + cashResult.excelUnmatchedCount,
+        docOnly: cardResult.docUnmatchedCount + cashResult.docUnmatchedCount,
+        exchanged: cardResult.exchangedCount + cashResult.exchangedCount,
+        docCash: totalDocCash,
+        docCard: totalDocCard,
+        totalRows: allRows.length,
+      },
+    },
+  };
+
+  // Update tab count badges
+  if (tabBadgeCard) tabBadgeCard.textContent = cardResult.rows.length;
+  if (tabBadgeCash) tabBadgeCash.textContent = cashResult.rows.length;
+  if (tabBadgeExchange) tabBadgeExchange.textContent = posExchange.length + ebsExchange.length;
+  if (tabBadgeAll) tabBadgeAll.textContent = allRows.length;
+
+  // 4. Show Tabs, Stats, Download Button & Render Active Screen
+  if (viewTabs) viewTabs.style.display = "flex";
+  statsContainer.style.display = "grid";
+  downloadBtn.style.display = "inline-flex";
+
+  switchView(activeView || "CARD");
+}
+
+// Shared matching helper for a single payment bucket (CARD or CASH)
+function runBucketComparison(xlList, docList) {
+  const docUsed = new Array(docList.length).fill(false);
   let matchedCount = 0;
   let exchangedCount = 0;
   let excelUnmatchedCount = 0;
-  comparisonRows = [];
+  const rows = [];
 
-  for (const e of excelItems) {
-    // Negative quantity in POS Excel indicates a returned/exchanged item
+  for (const e of xlList) {
     if (e.isExchanged) {
       exchangedCount++;
-      comparisonRows.push({
+      rows.push({
         status: "EXCHANGED",
         statusLabel: `Exchanged (Qty ${e.rawQty < 0 ? "-1" : e.rawQty})`,
         docSl: "-",
@@ -458,54 +630,38 @@ function executeComparison() {
     let matchedDocIdx = -1;
     let isPrefixMismatch = false;
 
-    // PRIMARY KEY 1: Model Match
     // 1A. Exact Model match
     if (eModelKey) {
-      for (let i = 0; i < effectiveDocItems.length; i++) {
-        if (
-          !docUsed[i] &&
-          (effectiveDocItems[i].model || "").trim().toUpperCase() === eModelKey
-        ) {
+      for (let i = 0; i < docList.length; i++) {
+        if (!docUsed[i] && (docList[i].model || "").trim().toUpperCase() === eModelKey) {
           matchedDocIdx = i;
           break;
         }
       }
     }
 
-    // 1B. Normalized Model match (handles spacing/prefix differences e.g. "EF-2634-CPH J" vs "EF-2634-CPHJ" and "EF-26428-FTZF" vs "26428-FTZF")
+    // 1B. Normalized Model match
     if (matchedDocIdx === -1 && eModelNorm) {
-      for (let i = 0; i < effectiveDocItems.length; i++) {
+      for (let i = 0; i < docList.length; i++) {
         if (!docUsed[i]) {
-          const dNorm = normalizeCode(effectiveDocItems[i].model);
-          if (
-            dNorm &&
-            (dNorm === eModelNorm ||
-              dNorm.includes(eModelNorm) ||
-              eModelNorm.includes(dNorm))
-          ) {
+          const dNorm = normalizeCode(docList[i].model);
+          if (dNorm && (dNorm === eModelNorm || dNorm.includes(eModelNorm) || eModelNorm.includes(dNorm))) {
             matchedDocIdx = i;
-            const dRaw = (effectiveDocItems[i].model || "").trim().toUpperCase();
-            if (eModelKey !== dRaw) {
-              isPrefixMismatch = true;
-            }
+            const dRaw = (docList[i].model || "").trim().toUpperCase();
+            if (eModelKey !== dRaw) isPrefixMismatch = true;
             break;
           }
         }
       }
     }
 
-    // PRIMARY KEY 2: Barcode (Excel) <=> Style No. (Doc)
+    // 2. Barcode (Excel) <=> Style No. (Doc)
     if (matchedDocIdx === -1 && eBarcodeKey) {
-      for (let i = 0; i < effectiveDocItems.length; i++) {
-        if (
-          !docUsed[i] &&
-          (effectiveDocItems[i].barcode || "").trim().toUpperCase() === eBarcodeKey
-        ) {
+      for (let i = 0; i < docList.length; i++) {
+        if (!docUsed[i] && (docList[i].barcode || "").trim().toUpperCase() === eBarcodeKey) {
           matchedDocIdx = i;
-          const dRaw = (effectiveDocItems[i].model || "").trim().toUpperCase();
-          if (eModelKey && dRaw && eModelKey !== dRaw) {
-            isPrefixMismatch = true;
-          }
+          const dRaw = (docList[i].model || "").trim().toUpperCase();
+          if (eModelKey && dRaw && eModelKey !== dRaw) isPrefixMismatch = true;
           break;
         }
       }
@@ -513,42 +669,21 @@ function executeComparison() {
 
     if (matchedDocIdx !== -1) {
       docUsed[matchedDocIdx] = true;
-      const d = effectiveDocItems[matchedDocIdx];
+      const d = docList[matchedDocIdx];
       matchedCount++;
 
-      // Calculate differences
-      const uPriceNum =
-        typeof e.unitPrice === "number"
-          ? e.unitPrice
-          : parseFloat(String(e.unitPrice).replace(/,/g, ""));
-      const docPriceNum =
-        typeof d.unitPrice === "number"
-          ? d.unitPrice
-          : parseFloat(String(d.unitPrice).replace(/,/g, ""));
-      const priceDiff =
-        !isNaN(uPriceNum) && !isNaN(docPriceNum)
-          ? Math.round((uPriceNum - docPriceNum) * 100) / 100
-          : 0;
+      const uPriceNum = typeof e.unitPrice === "number" ? e.unitPrice : parseFloat(String(e.unitPrice).replace(/,/g, ""));
+      const docPriceNum = typeof d.unitPrice === "number" ? d.unitPrice : parseFloat(String(d.unitPrice).replace(/,/g, ""));
+      const priceDiff = !isNaN(uPriceNum) && !isNaN(docPriceNum) ? Math.round((uPriceNum - docPriceNum) * 100) / 100 : 0;
 
-      const discNum =
-        typeof e.discount === "number"
-          ? e.discount
-          : parseFloat(String(e.discount).replace(/,/g, ""));
-      const docDiscNum =
-        typeof d.discount === "number"
-          ? d.discount
-          : parseFloat(String(d.discount).replace(/,/g, ""));
-      const discDiff =
-        !isNaN(discNum) && !isNaN(docDiscNum)
-          ? Math.round((discNum - docDiscNum) * 100) / 100
-          : 0;
+      const discNum = typeof e.discount === "number" ? e.discount : parseFloat(String(e.discount).replace(/,/g, ""));
+      const docDiscNum = typeof d.discount === "number" ? d.discount : parseFloat(String(d.discount).replace(/,/g, ""));
+      const discDiff = !isNaN(discNum) && !isNaN(docDiscNum) ? Math.round((discNum - docDiscNum) * 100) / 100 : 0;
 
-      const isOnlineVat = Math.abs(priceDiff) > 1;
-
-      comparisonRows.push({
+      rows.push({
         status: isPrefixMismatch ? "PREFIX_MISMATCH" : "MATCHED",
         statusLabel: isPrefixMismatch ? "Prefix Mismatch" : "Matched",
-        isOnlineVat: isOnlineVat,
+        isOnlineVat: Math.abs(priceDiff) > 1,
         docSl: d.docSl || "-",
         excelInvoiceNo: e.invoiceNo || "-",
         pdfBillNo: d.billNo || "-",
@@ -565,9 +700,8 @@ function executeComparison() {
         docPaymentType: d.paymentType || "",
       });
     } else {
-      // Excel item did NOT match with EBS Daily Sales PDF
       excelUnmatchedCount++;
-      comparisonRows.push({
+      rows.push({
         status: "EXCEL_ONLY",
         statusLabel: "Excel Only",
         docSl: "-",
@@ -586,13 +720,12 @@ function executeComparison() {
     }
   }
 
-  // Remaining doc items not matched
   let docUnmatchedCount = 0;
-  for (let i = 0; i < effectiveDocItems.length; i++) {
+  for (let i = 0; i < docList.length; i++) {
     if (!docUsed[i]) {
       docUnmatchedCount++;
-      const d = effectiveDocItems[i];
-      comparisonRows.push({
+      const d = docList[i];
+      rows.push({
         status: "DOC_ONLY",
         statusLabel: "Doc Only",
         docSl: d.docSl || "-",
@@ -612,43 +745,152 @@ function executeComparison() {
     }
   }
 
-  // Calculate Total Doc Cash and Doc Card from all merged EBS items (PDF + same-date Blue)
-  let totalDocCash = 0;
-  let totalDocCard = 0;
-  for (const d of effectiveDocItems) {
-    const netVal = (typeof d.unitPrice === "number" ? d.unitPrice : parseFloat(String(d.unitPrice).replace(/,/g, "")) || 0)
-      - (typeof d.discount === "number" ? d.discount : parseFloat(String(d.discount).replace(/,/g, "")) || 0);
-    const pType = (d.paymentType || "").trim().toUpperCase();
-    if (pType === "BDT" || pType === "CASH") {
-      totalDocCash += netVal;
+  return { rows, matchedCount, excelUnmatchedCount, docUnmatchedCount, exchangedCount };
+}
+
+function switchView(view) {
+  activeView = view;
+  if (viewTabs) {
+    const btns = viewTabs.querySelectorAll(".view-tab");
+    btns.forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-view") === view);
+    });
+  }
+
+  const st = viewState.stats[view];
+  if (st) {
+    const statLabels = statsContainer.querySelectorAll(".stat-label");
+    if (view === "EXCHANGE") {
+      if (statLabels[0]) statLabels[0].textContent = "EBS Blue (Date Match)";
+      if (statLabels[1]) statLabels[1].textContent = "POS New (Exchange)";
+      if (statLabels[2]) statLabels[2].textContent = "EBS Yellow (Changed)";
+      if (statLabels[3]) statLabels[3].textContent = "POS Return (Qty < 0)";
+      if (statLabels[4]) statLabels[4].textContent = "POS Net Exchange";
+      if (statLabels[5]) statLabels[5].textContent = "EBS Net Exchange";
     } else {
-      totalDocCard += netVal;
+      if (statLabels[0]) statLabels[0].textContent = "Matched Items";
+      if (statLabels[1]) statLabels[1].textContent = "Excel Only (Unmatched)";
+      if (statLabels[2]) statLabels[2].textContent = "Doc Only (Unmatched)";
+      if (statLabels[3]) statLabels[3].textContent = "Exchanged (Qty < 0)";
+      if (statLabels[4]) statLabels[4].textContent = "Doc Cash (BDT)";
+      if (statLabels[5]) statLabels[5].textContent = "Doc Card (Other)";
+    }
+
+    matchedCountEl.textContent = st.matched;
+    excelUnmatchedCountEl.textContent = st.excelOnly;
+    docUnmatchedCountEl.textContent = st.docOnly;
+    const exchangedCountEl = document.getElementById("exchangedCount");
+    if (exchangedCountEl) exchangedCountEl.textContent = st.exchanged;
+    const docCashTotalEl = document.getElementById("docCashTotal");
+    if (docCashTotalEl) {
+      docCashTotalEl.textContent = st.docCash.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    const docCardTotalEl = document.getElementById("docCardTotal");
+    if (docCardTotalEl) {
+      docCardTotalEl.textContent = st.docCard.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    totalRowCountEl.textContent = st.totalRows;
+  }
+
+  if (view === "EXCHANGE") {
+    filterBar.style.display = "none";
+    previewSection.style.display = "none";
+    if (exchangeSection) exchangeSection.style.display = "block";
+    renderExchangeView();
+  } else {
+    if (exchangeSection) exchangeSection.style.display = "none";
+    filterBar.style.display = "flex";
+    comparisonRows = viewState[view] || [];
+    const headerTitle = previewSection.querySelector(".preview-header h2");
+    if (headerTitle) {
+      headerTitle.textContent =
+        view === "CARD"
+          ? "Card / MFS Comparison Table"
+          : view === "CASH"
+            ? "Cash Comparison Table"
+            : "All Combined Comparison Table";
+    }
+    renderFilteredRows();
+  }
+}
+
+function renderExchangeView() {
+  const posRows = viewState.posExchange || [];
+  const ebsRows = viewState.ebsExchange || [];
+  if (exchangeCountBadge) {
+    exchangeCountBadge.textContent = `${posRows.length} POS / ${ebsRows.length} EBS rows`;
+  }
+
+  if (posExchangeBody) {
+    posExchangeBody.innerHTML = "";
+    let posNetSum = 0;
+    let posRefSum = 0;
+    posRows.forEach((r, idx) => {
+      const priceVal = Number(r.unitPrice) || 0;
+      const refVal = Number(r.refundCredit) || 0;
+      posNetSum += priceVal;
+      posRefSum += refVal;
+      const tr = document.createElement("tr");
+      tr.className = r.isExchanged ? "row-pdf-plugged" : "row-matched";
+      tr.innerHTML = `
+        <td style="color: var(--text-secondary);">${idx + 1}</td>
+        <td><span class="status-tag ${r.isExchanged ? "pdf-plugged" : "matched"}">${r.isExchanged ? "Return (Qty -1)" : "New (Exchange)"}</span></td>
+        <td><code>${escapeHtml(r.invoiceNo)}</code></td>
+        <td style="font-weight: 600;">${escapeHtml(r.productName)}</td>
+        <td><code>${escapeHtml(r.model)}</code></td>
+        <td><code>${escapeHtml(r.barcode)}</code></td>
+        <td style="text-align: center; font-weight: 700;">${r.rawQty}</td>
+        <td style="font-weight: 600;">${priceVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        <td>${refVal > 0 ? refVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "-"}</td>
+      `;
+      posExchangeBody.appendChild(tr);
+    });
+    if (posExchangeFoot) {
+      posExchangeFoot.innerHTML = `
+        <tr>
+          <td colspan="7" class="total-label">POS EXCHANGE NET (${posRows.length} rows)</td>
+          <td class="sum-value">${posNetSum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+          <td class="sum-diff">${posRefSum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        </tr>
+      `;
     }
   }
 
-  // 4. Update Stats UI
-  matchedCountEl.textContent = matchedCount;
-  excelUnmatchedCountEl.textContent = excelUnmatchedCount;
-  docUnmatchedCountEl.textContent = docUnmatchedCount;
-  const exchangedCountEl = document.getElementById("exchangedCount");
-  if (exchangedCountEl) exchangedCountEl.textContent = exchangedCount;
-  const docCashTotalEl = document.getElementById("docCashTotal");
-  if (docCashTotalEl) {
-    docCashTotalEl.textContent = Math.round(totalDocCash).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (ebsExchangeBody) {
+    ebsExchangeBody.innerHTML = "";
+    let blueSum = 0;
+    let yellowSum = 0;
+    ebsRows.forEach((r, idx) => {
+      const isBlue = r.type === "BLUE";
+      const priceVal = Number(r.unitPrice) || 0;
+      if (isBlue) blueSum += priceVal;
+      else yellowSum += priceVal;
+      const tr = document.createElement("tr");
+      tr.className = isBlue ? "row-doc-only" : "row-prefix-mismatch";
+      tr.innerHTML = `
+        <td style="color: var(--text-secondary);">${idx + 1}</td>
+        <td><span class="status-tag ${isBlue ? "exch-blue" : "exch-yellow"}">${isBlue ? "Previous (Blue)" : "Changed (Yellow)"}</span></td>
+        <td><code>${escapeHtml(r.saleDate)}</code></td>
+        <td><span class="status-tag ${r.dateMatched ? "matched" : "doc-only"}">${r.dateMatched ? "✓ Same Date" : "✗ Diff Date"}</span></td>
+        <td><code>${escapeHtml(r.billNo)}</code></td>
+        <td style="font-weight: 600;">${escapeHtml(r.goodsName)}</td>
+        <td><code>${escapeHtml(r.styleNo)}</code></td>
+        <td style="font-weight: 600;">${priceVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        <td>${escapeHtml(r.paymentType)}</td>
+        <td><span class="status-tag ${r.inPdf ? "matched" : "excel-only"}">${r.inPdf ? "✓ In PDF" : "Not in PDF"}</span></td>
+      `;
+      ebsExchangeBody.appendChild(tr);
+    });
+    if (ebsExchangeFoot) {
+      const netEbsEx = yellowSum - blueSum;
+      ebsExchangeFoot.innerHTML = `
+        <tr>
+          <td colspan="7" class="total-label">EBS EXCHANGE NET (Yellow ${yellowSum.toLocaleString()} - Blue ${blueSum.toLocaleString()})</td>
+          <td colspan="3" class="sum-diff">${netEbsEx > 0 ? "+" : ""}${netEbsEx.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        </tr>
+      `;
+    }
   }
-  const docCardTotalEl = document.getElementById("docCardTotal");
-  if (docCardTotalEl) {
-    docCardTotalEl.textContent = Math.round(totalDocCard).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  totalRowCountEl.textContent = comparisonRows.length;
-  statsContainer.style.display = "grid";
-  filterBar.style.display = "flex";
-
-  // 5. Render Preview Table
-  renderFilteredRows();
-
-  // 6. Show Download Button
-  downloadBtn.style.display = "inline-flex";
 }
 
 // Helper to normalize DD/MM/YYYY dates for comparison
@@ -1457,12 +1699,8 @@ function renderPreview(rows) {
   }
 }
 
-// Download Excel with Colors, Differences, Doc SL, and Sums row
-downloadBtn.addEventListener("click", () => {
-  if (comparisonRows.length === 0) return;
-
-  // Prepare worksheet data with requested columns
-  const exportData = comparisonRows.map((r) => {
+function buildComparisonWorksheet(rows) {
+  const exportData = rows.map((r) => {
     let statusText = r.statusLabel;
     if (r.isOnlineVat) {
       statusText += " (Online-15% Vat)";
@@ -1484,7 +1722,6 @@ downloadBtn.addEventListener("click", () => {
     };
   });
 
-  // Calculate totals for sums row
   let sumUnitPrice = 0;
   let sumDocUnitPrice = 0;
   let sumPriceDiff = 0;
@@ -1492,7 +1729,7 @@ downloadBtn.addEventListener("click", () => {
   let sumDocDiscount = 0;
   let sumDiscDiff = 0;
 
-  for (const r of comparisonRows) {
+  for (const r of rows) {
     if (typeof r.unitPrice === "number") sumUnitPrice += r.unitPrice;
     if (typeof r.docUnitPrice === "number") sumDocUnitPrice += r.docUnitPrice;
     if (typeof r.priceDiff === "number") sumPriceDiff += r.priceDiff;
@@ -1501,7 +1738,6 @@ downloadBtn.addEventListener("click", () => {
     if (typeof r.discDiff === "number") sumDiscDiff += r.discDiff;
   }
 
-  // Append Total / Sum Row
   exportData.push({
     Status: "TOTAL SUM",
     "Doc SL": "",
@@ -1518,10 +1754,9 @@ downloadBtn.addEventListener("click", () => {
     "Disc Diff": Math.round(sumDiscDiff * 100) / 100,
   });
 
-  // Calculate overall Doc Cash and Doc Card for export
   let expDocCash = 0;
   let expDocCard = 0;
-  for (const r of comparisonRows) {
+  for (const r of rows) {
     if (r.docUnitPrice !== "NOT MATCHED" && r.docUnitPrice !== "-") {
       const pVal = typeof r.docUnitPrice === "number" ? r.docUnitPrice : parseFloat(String(r.docUnitPrice).replace(/,/g, "")) || 0;
       const dVal = (r.docDiscount !== "NOT MATCHED" && r.docDiscount !== "-") ? (typeof r.docDiscount === "number" ? r.docDiscount : parseFloat(String(r.docDiscount).replace(/,/g, "")) || 0) : 0;
@@ -1568,10 +1803,8 @@ downloadBtn.addEventListener("click", () => {
   });
 
   const worksheet = XLSX.utils.json_to_sheet(exportData);
-
-  // Set column widths
   worksheet["!cols"] = [
-    { wch: 14 }, // Status
+    { wch: 16 }, // Status
     { wch: 10 }, // Doc SL
     { wch: 22 }, // Excel Invoice
     { wch: 14 }, // PDF Bill No.
@@ -1585,9 +1818,57 @@ downloadBtn.addEventListener("click", () => {
     { wch: 15 }, // doc discount
     { wch: 14 }, // Disc Diff
   ];
+  return worksheet;
+}
+
+// Download Excel with separate sheets for Card, Cash, Exchange, and All Combined
+downloadBtn.addEventListener("click", () => {
+  if (!viewState.ALL || viewState.ALL.length === 0) return;
 
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, "Reconciliation Result");
+  XLSX.utils.book_append_sheet(workbook, buildComparisonWorksheet(viewState.CARD), "Card");
+  XLSX.utils.book_append_sheet(workbook, buildComparisonWorksheet(viewState.CASH), "Cash");
+
+  const exchExport = [];
+  for (const r of viewState.posExchange || []) {
+    exchExport.push({
+      Source: "POS Excel",
+      Type: r.isExchanged ? "Return (Qty -1)" : "New (Exchange)",
+      "Sale Date": "",
+      "Date Match": "",
+      "Invoice / Bill No.": r.invoiceNo,
+      "Product / Goods": r.productName,
+      Model: r.model,
+      Barcode: r.barcode,
+      Qty: r.rawQty,
+      "Unit Price": r.unitPrice,
+      "Refund Credit": r.refundCredit || 0,
+      "Pay Type / Status": r.paymentMode,
+    });
+  }
+  for (const r of viewState.ebsExchange || []) {
+    exchExport.push({
+      Source: "EBS Exchange Doc",
+      Type: r.type === "BLUE" ? "Previous (Blue)" : "Changed (Yellow)",
+      "Sale Date": r.saleDate,
+      "Date Match": r.dateMatched ? "Same Date" : "Diff Date",
+      "Invoice / Bill No.": r.billNo,
+      "Product / Goods": r.goodsName,
+      Model: "",
+      Barcode: r.styleNo,
+      Qty: r.type === "BLUE" ? -1 : 1,
+      "Unit Price": r.unitPrice,
+      "Refund Credit": "",
+      "Pay Type / Status": `${r.paymentType} (${r.inPdf ? "In PDF" : "Not in PDF"})`,
+    });
+  }
+  const exchSheet = XLSX.utils.json_to_sheet(exchExport.length ? exchExport : [{ Source: "No Exchange Rows" }]);
+  exchSheet["!cols"] = [
+    { wch: 16 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 22 },
+    { wch: 26 }, { wch: 16 }, { wch: 16 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(workbook, exchSheet, "Exchange");
+  XLSX.utils.book_append_sheet(workbook, buildComparisonWorksheet(viewState.ALL), "All Combined");
 
   XLSX.writeFile(workbook, "Sales_Reconciliation_Comparison.xlsx");
 });

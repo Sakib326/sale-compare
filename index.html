@@ -186,6 +186,30 @@
         </button>
       </div>
 
+      <!-- Screen Switcher Tabs (Card / Cash / Exchange / All) -->
+      <div class="view-tabs" id="viewTabs" style="display: none">
+        <button type="button" class="view-tab active" data-view="CARD">
+          <span class="tab-icon">💳</span>
+          <span>Card</span>
+          <span class="tab-badge" id="tabBadgeCard">0</span>
+        </button>
+        <button type="button" class="view-tab" data-view="CASH">
+          <span class="tab-icon">💵</span>
+          <span>Cash</span>
+          <span class="tab-badge" id="tabBadgeCash">0</span>
+        </button>
+        <button type="button" class="view-tab" data-view="EXCHANGE">
+          <span class="tab-icon">🔄</span>
+          <span>Exchange</span>
+          <span class="tab-badge" id="tabBadgeExchange">0</span>
+        </button>
+        <button type="button" class="view-tab" data-view="ALL">
+          <span class="tab-icon">📊</span>
+          <span>All Combined</span>
+          <span class="tab-badge" id="tabBadgeAll">0</span>
+        </button>
+      </div>
+
       <!-- Stats Summary Card -->
       <div class="stats-container" id="statsContainer" style="display: none">
         <div class="stat-card">
@@ -312,6 +336,71 @@
               <!-- Sum totals will be populated here -->
             </tfoot>
           </table>
+        </div>
+      </section>
+
+      <!-- Exchange Screen Section -->
+      <section
+        class="preview-section"
+        id="exchangeSection"
+        style="display: none"
+      >
+        <div class="preview-header">
+          <div>
+            <h2>Exchange Reconciliation (POS Excel vs EBS Exchange Doc)</h2>
+            <p>
+              Left/Top: POS Excel exchange invoices (<code>Qty &lt; 0</code> returns &amp; refund-credit bills) |
+              Bottom: EBS Exchange Doc (.docx) Blue &amp; Yellow bills with Date Match check
+            </p>
+          </div>
+          <div class="preview-badge" id="exchangeCountBadge">0 records</div>
+        </div>
+
+        <div class="exchange-subblock">
+          <h3 class="exchange-subheading">1. POS Excel Exchange Invoices</h3>
+          <div class="table-wrapper">
+            <table id="posExchangeTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Type</th>
+                  <th>Excel Invoice</th>
+                  <th>Product Name</th>
+                  <th>Model</th>
+                  <th>Barcode</th>
+                  <th>Qty</th>
+                  <th>Unit Price</th>
+                  <th>Refund Credit</th>
+                </tr>
+              </thead>
+              <tbody id="posExchangeBody"></tbody>
+              <tfoot id="posExchangeFoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="exchange-subblock" style="margin-top: 24px">
+          <h3 class="exchange-subheading">2. EBS Exchange Doc (.docx) Entries</h3>
+          <div class="table-wrapper">
+            <table id="ebsExchangeTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Doc Type</th>
+                  <th>Sale Date</th>
+                  <th>Date Match</th>
+                  <th>Bill No.</th>
+                  <th>Goods Description</th>
+                  <th>Style No.</th>
+                  <th>Unit Price</th>
+                  <th>Pay Type</th>
+                  <th>In EBS PDF?</th>
+                </tr>
+              </thead>
+              <tbody id="ebsExchangeBody"></tbody>
+              <tfoot id="ebsExchangeFoot"></tfoot>
+            </table>
+          </div>
         </div>
       </section>
     </div>

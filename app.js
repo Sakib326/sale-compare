@@ -5,6 +5,8 @@ let docFile = null;
 let docFileName = "";
 let docItems = null;
 let exchangeDocItems = [];
+let alignedDocxBlob = null;
+let alignedDocxFileName = "";
 let comparisonRows = [];
 
 // DOM Elements
@@ -22,6 +24,7 @@ const exchInput = document.getElementById("exchInput");
 const exchFileNameSpan = document.getElementById("exchFileName");
 const exchStatus = document.getElementById("exchStatus");
 const exchDropZone = document.getElementById("exchDropZone");
+const downloadAlignedDocBtn = document.getElementById("downloadAlignedDocBtn");
 
 const compareBtn = document.getElementById("compareBtn");
 const downloadBtn = document.getElementById("downloadBtn");
@@ -62,6 +65,21 @@ setupDragAndDrop(excelDropZone, handleExcelFile);
 setupDragAndDrop(docDropZone, handleDocFile);
 if (exchDropZone) {
   setupDragAndDrop(exchDropZone, handleExchangeDocFile);
+}
+
+if (downloadAlignedDocBtn) {
+  downloadAlignedDocBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!alignedDocxBlob) return;
+    const url = URL.createObjectURL(alignedDocxBlob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = alignedDocxFileName || "Exchange_Aligned.docx";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
 }
 
 function setupDragAndDrop(zone, handler) {
@@ -146,9 +164,12 @@ function handleDocFile(file) {
 }
 
 function handleExchangeDocFile(file) {
+  alignedDocxBlob = null;
+  alignedDocxFileName = file.name.replace(/\.docx$/i, "") + "_aligned.docx";
+  if (downloadAlignedDocBtn) downloadAlignedDocBtn.style.display = "none";
   if (exchFileNameSpan) exchFileNameSpan.textContent = "Change Exchange Docx";
   if (exchStatus) {
-    exchStatus.textContent = `⏳ Reading: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`;
+    exchStatus.textContent = `⏳ Fixing alignment & reading: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`;
     exchStatus.className = "file-status active";
   }
   if (exchDropZone) exchDropZone.classList.add("loaded");
@@ -158,12 +179,31 @@ function handleExchangeDocFile(file) {
     try {
       const zip = await JSZip.loadAsync(e.target.result);
       const docXml = await zip.file("word/document.xml").async("text");
-      exchangeDocItems = parseExchangeDocx(docXml);
+      const parsedData = extractExchangeDocxData(docXml);
+      alignedDocxBlob = await buildAlignedExchangeDocx(zip, docXml, parsedData);
+      exchangeDocItems = parsedData.rows
+        .filter((r) => r.type === "BLUE")
+        .map((r) => ({
+          docSl: "EXCH",
+          saleDate: r.saleDate,
+          billNo: r.billNo,
+          goodsName: r.goodsName,
+          model: "",
+          barcode: r.styleNo,
+          unitPrice: r.unitPrice,
+          discount: r.discount,
+          paymentType: r.paymentType,
+        }));
       if (exchStatus) {
-        exchStatus.textContent = `✓ Loaded ${exchangeDocItems.length} blue deleted bill item(s) from ${file.name}`;
+        exchStatus.textContent = `✓ Aligned (${parsedData.rows.length} rows) & loaded ${exchangeDocItems.length} blue item(s)`;
+      }
+      if (downloadAlignedDocBtn && alignedDocxBlob) {
+        downloadAlignedDocBtn.style.display = "inline-flex";
       }
     } catch (err) {
       exchangeDocItems = [];
+      alignedDocxBlob = null;
+      if (downloadAlignedDocBtn) downloadAlignedDocBtn.style.display = "none";
       if (exchStatus) {
         exchStatus.textContent = `✗ Error reading Exchange Docx`;
         exchStatus.className = "file-status";
@@ -366,15 +406,20 @@ function executeComparison() {
   }
 
   // 2. Daily Sales PDF items are already parsed into docItems.
-  // Merge blue deleted-bill items from EBS Exchange Doc (.docx) ONLY when their Sale Date matches the EBS Daily Sales PDF.
+  // Merge ONLY blue deleted-bill items from EBS Exchange Doc (.docx) when their Sale Date matches
+  // the EBS Daily Sales PDF (Yellow Changed Bills are already in the PDF).
   const ebsSaleDates = new Set(
     docItems.map((d) => normalizeDate(d.saleDate)).filter(Boolean)
   );
-  const mergedExchangeItems = (exchangeDocItems || []).filter((ex) => {
+  const pdfBillNos = new Set(
+    docItems.map((d) => (d.billNo || "").trim().toUpperCase()).filter(Boolean)
+  );
+  const mergedBlueItems = (exchangeDocItems || []).filter((ex) => {
     const exDate = normalizeDate(ex.saleDate);
-    return exDate && ebsSaleDates.has(exDate);
+    const exBill = (ex.billNo || "").trim().toUpperCase();
+    return exDate && ebsSaleDates.has(exDate) && (!exBill || !pdfBillNos.has(exBill));
   });
-  const effectiveDocItems = [...docItems, ...mergedExchangeItems];
+  const effectiveDocItems = [...docItems, ...mergedBlueItems];
 
   // 3. Comparison & Matching by Model
   // Match key: Model (normalized uppercase)
@@ -468,8 +513,8 @@ function executeComparison() {
 
     if (matchedDocIdx !== -1) {
       docUsed[matchedDocIdx] = true;
-      matchedCount++;
       const d = effectiveDocItems[matchedDocIdx];
+      matchedCount++;
 
       // Calculate differences
       const uPriceNum =
@@ -567,7 +612,7 @@ function executeComparison() {
     }
   }
 
-  // Calculate Total Doc Cash and Doc Card from all doc items
+  // Calculate Total Doc Cash and Doc Card from all merged EBS items (PDF + same-date Blue)
   let totalDocCash = 0;
   let totalDocCard = 0;
   for (const d of effectiveDocItems) {
@@ -627,75 +672,326 @@ function isBlueColorHex(hex) {
   return b > 150 && b > r + 50 && b > g + 50;
 }
 
-// XML parser for EBS Exchange Docx ("Previous Bill Changes Goods Information"):
-// Extracts ONLY blue-colored Previous Bill rows (old bills deleted from EBS Daily Sales PDF).
-function parseExchangeDocx(xmlStr) {
+// Helper to detect yellow text color hex (e.g. "FFFF00")
+function isYellowColorHex(hex) {
+  const clean = String(hex || "").replace(/^#/, "").trim();
+  if (!/^[0-9A-Fa-f]{6}$/.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return r > 180 && g > 180 && b < 100;
+}
+
+function escapeXml(str) {
+  return String(str === null || str === undefined ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+// Extract structured rows (both Blue Previous Bill and Yellow Changed Bill) and metadata
+// from either a Word table (<w:tbl>) or tab-delimited paragraphs (<w:p>, separate or interleaved).
+function extractExchangeDocxData(xmlStr) {
   const parser = new DOMParser();
   const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
-  const pNodes = xmlDoc.getElementsByTagName("w:p");
 
-  const items = [];
+  const rows = [];
+  let storeName = "";
+  let fromText = "";
+  let toText = "";
+  let summaryText = "";
+
+  // Case 1: Already aligned Word table (<w:tbl>)
+  const tables = xmlDoc.getElementsByTagName("w:tbl");
+  if (tables.length > 0) {
+    const pAll = xmlDoc.getElementsByTagName("w:p");
+    for (let i = 0; i < pAll.length; i++) {
+      // Only inspect top-level paragraphs outside tables for metadata
+      if (pAll[i].parentNode && pAll[i].parentNode.nodeName === "w:body") {
+        const txt = (pAll[i].textContent || "").trim();
+        for (const seg of txt.split("|").map((s) => s.trim()).filter(Boolean)) {
+          if (/From\s*:/i.test(seg)) fromText = seg;
+          else if (/To\s*:/i.test(seg)) toText = seg;
+          else if (/Refund\s*=/i.test(seg) || /Total\s*Bill/i.test(seg)) summaryText = seg;
+          else if (/Easy\s*-/i.test(seg)) storeName = seg;
+        }
+      }
+    }
+
+    const trs = tables[0].getElementsByTagName("w:tr");
+    for (let r = 0; r < trs.length; r++) {
+      const tcs = trs[r].getElementsByTagName("w:tc");
+      if (tcs.length < 8) continue;
+      const cellTexts = [];
+      for (let c = 0; c < tcs.length; c++) {
+        cellTexts.push((tcs[c].textContent || "").trim());
+      }
+      // Skip header row
+      if (cellTexts.some((t) => /sale\s*date/i.test(t))) continue;
+
+      // 9-column format: Type | Sale Date | Bill Number | Goods | Barcode | Style No. | Price | Dis | Pay Type
+      const offset = tcs.length >= 9 ? 1 : 0;
+      const typeLabel = offset ? cellTexts[0].toUpperCase() : "";
+      const saleDate = cellTexts[offset] || "";
+      if (!/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(saleDate)) continue;
+
+      let rowType = "BLUE";
+      if (typeLabel.includes("CHANGED") || typeLabel.includes("YELLOW") || typeLabel.includes("NEW")) {
+        rowType = "YELLOW";
+      } else if (!typeLabel) {
+        const colors = trs[r].getElementsByTagName("w:color");
+        for (let k = 0; k < colors.length; k++) {
+          const val = colors[k].getAttribute("w:val") || "";
+          if (isYellowColorHex(val)) { rowType = "YELLOW"; break; }
+          if (isBlueColorHex(val)) { rowType = "BLUE"; break; }
+        }
+      }
+
+      const priceNum = parseFloat((cellTexts[offset + 5] || "").replace(/,/g, ""));
+      const disNum = parseFloat((cellTexts[offset + 6] || "").replace(/,/g, ""));
+      rows.push({
+        type: rowType,
+        saleDate: saleDate,
+        billNo: cellTexts[offset + 1] || "",
+        goodsName: cellTexts[offset + 2] || "",
+        barcodeNo: cellTexts[offset + 3] || "",
+        styleNo: cellTexts[offset + 4] || "",
+        unitPrice: isNaN(priceNum) ? (cellTexts[offset + 5] || "") : priceNum,
+        discount: isNaN(disNum) ? (cellTexts[offset + 6] || "") : disNum,
+        paymentType: (cellTexts[offset + 7] || "Cash").trim(),
+      });
+    }
+    return { storeName, fromText, toText, summaryText, rows };
+  }
+
+  // Case 2: Paragraph/tab format (separate or interleaved Yellow + Blue in same <w:p>)
+  const pNodes = xmlDoc.getElementsByTagName("w:p");
   for (let i = 0; i < pNodes.length; i++) {
     const p = pNodes[i];
     const rNodes = p.getElementsByTagName("w:r");
-    let lineStr = "";
-    let primaryColor = "";
+
+    let allText = "";
+    let blueStr = "";
+    let yellowStr = "";
+    let hasBlue = false;
+    let hasYellow = false;
 
     for (let j = 0; j < rNodes.length; j++) {
       const r = rNodes[j];
       const tabs = r.getElementsByTagName("w:tab");
-      for (let t = 0; t < tabs.length; t++) lineStr += "\t";
+      for (let t = 0; t < tabs.length; t++) {
+        allText += "\t";
+        blueStr += "\t";
+        yellowStr += "\t";
+      }
 
       let runText = "";
       const tNodes = r.getElementsByTagName("w:t");
       for (let t = 0; t < tNodes.length; t++) {
         runText += tNodes[t].textContent || "";
       }
-      lineStr += runText;
+      if (!runText) continue;
+      allText += runText;
 
-      // Capture the color of the first non-empty text run (Sale Date / Bill Number)
-      if (!primaryColor && runText.trim()) {
-        const colorNodes = r.getElementsByTagName("w:color");
-        if (colorNodes.length > 0) {
-          primaryColor = colorNodes[0].getAttribute("w:val") || "";
-        }
+      const colorNodes = r.getElementsByTagName("w:color");
+      const colorVal = colorNodes.length > 0 ? (colorNodes[0].getAttribute("w:val") || "") : "";
+
+      if (isBlueColorHex(colorVal)) {
+        blueStr += runText;
+        hasBlue = true;
+      } else if (isYellowColorHex(colorVal)) {
+        yellowStr += runText;
+        hasYellow = true;
       }
     }
 
-    lineStr = lineStr.trim();
-    if (!lineStr || !isBlueColorHex(primaryColor)) continue;
+    const cleanAll = allText.replace(/\t+/g, " ").replace(/\s+/g, " ").trim();
+    if (!cleanAll) continue;
 
-    const parts = lineStr
-      .split("\t")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    if (/From\s*:/i.test(cleanAll)) {
+      const m = cleanAll.match(/From\s*:.*$/i);
+      if (m) fromText = m[0].trim();
+    }
+    if (/To\s*:/i.test(cleanAll)) {
+      const m = cleanAll.match(/To\s*:.*$/i);
+      if (m) toText = m[0].trim();
+    }
+    if (/Easy\s*-/i.test(cleanAll)) {
+      const m = cleanAll.match(/Easy\s*-\s*[^\t]+?(?=\s+To\s*:|$)/i);
+      if (m) storeName = m[0].trim();
+    }
+    if (/Refund\s*=/i.test(cleanAll) || /Total\s*Bill\s*=/i.test(cleanAll)) {
+      summaryText = cleanAll;
+      continue;
+    }
 
-    // Data rows start with Sale Date (e.g. 07/12/2026) and have at least 7 tab columns:
-    // Sale Date | Bill Number | Goods Description | Barcode No. | StyleNo. | Unit Price | Unit Dis.. | Pay Type
-    if (parts.length >= 7 && /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(parts[0])) {
-      const saleDate = parts[0];
-      const billNo = parts[1] || "";
-      const goodsName = parts[2] || "";
-      const styleNo = parts[4] || "";
-      const priceNum = parseFloat((parts[5] || "").replace(/,/g, ""));
-      const disNum = parseFloat((parts[6] || "").replace(/,/g, ""));
-      const paymentType = (parts[7] || "BDT").trim();
+    const bFields = hasBlue ? blueStr.split("\t").map((s) => s.trim()).filter(Boolean) : [];
+    const yFields = hasYellow ? yellowStr.split("\t").map((s) => s.trim()).filter(Boolean) : [];
 
-      items.push({
-        docSl: "EXCH",
-        saleDate: saleDate,
-        billNo: billNo,
-        goodsName: goodsName,
-        model: "",
-        barcode: styleNo,
-        unitPrice: isNaN(priceNum) ? parts[5] : priceNum,
-        discount: isNaN(disNum) ? parts[6] : disNum,
-        paymentType: paymentType,
+    const isBlueData = bFields.length >= 7 && /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(bFields[0]);
+    const isYellowData = yFields.length >= 7 && /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(yFields[0]);
+
+    if (isBlueData) {
+      const priceNum = parseFloat((bFields[5] || "").replace(/,/g, ""));
+      const disNum = parseFloat((bFields[6] || "").replace(/,/g, ""));
+      rows.push({
+        type: "BLUE",
+        saleDate: bFields[0],
+        billNo: bFields[1] || "",
+        goodsName: bFields[2] || "",
+        barcodeNo: bFields[3] || "",
+        styleNo: bFields[4] || "",
+        unitPrice: isNaN(priceNum) ? bFields[5] : priceNum,
+        discount: isNaN(disNum) ? bFields[6] : disNum,
+        paymentType: (bFields[7] || "Cash").trim(),
+      });
+    }
+
+    if (isYellowData) {
+      const priceNum = parseFloat((yFields[5] || "").replace(/,/g, ""));
+      const disNum = parseFloat((yFields[6] || "").replace(/,/g, ""));
+      // In interleaved Crystal Reports exports, both Pay Type tokens may share the blue color run
+      const yellowPay = yFields[7] || (isBlueData && bFields.length >= 9 ? bFields[8] : "") || (isBlueData ? bFields[7] : "") || "Cash";
+      rows.push({
+        type: "YELLOW",
+        saleDate: yFields[0],
+        billNo: yFields[1] || "",
+        goodsName: yFields[2] || "",
+        barcodeNo: yFields[3] || "",
+        styleNo: yFields[4] || "",
+        unitPrice: isNaN(priceNum) ? yFields[5] : priceNum,
+        discount: isNaN(disNum) ? yFields[6] : disNum,
+        paymentType: yellowPay.trim(),
       });
     }
   }
 
-  return items;
+  return { storeName, fromText, toText, summaryText, rows };
+}
+
+// Rebuild a clean, aligned .docx (Word table layout) preserving the original package & section settings
+async function buildAlignedExchangeDocx(zip, originalXml, parsedData) {
+  const docOpenMatch = originalXml.match(/<w:document\b[^>]*>/);
+  const docOpenTag = docOpenMatch
+    ? docOpenMatch[0]
+    : '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">';
+  const sectPrMatch = originalXml.match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/);
+  const sectPrXml = sectPrMatch
+    ? sectPrMatch[0]
+    : '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="540" w:right="540" w:bottom="540" w:left="540"/></w:sectPr>';
+
+  const colWidths = [1050, 1150, 1200, 2500, 1550, 1450, 860, 650, 750];
+  const headers = [
+    "Type",
+    "Sale Date",
+    "Bill No.",
+    "Goods Description",
+    "Barcode No.",
+    "Style No.",
+    "Unit Price",
+    "Dis.",
+    "Pay Type",
+  ];
+
+  const makeCell = (text, width, opts = {}) => {
+    const align = opts.align || "left";
+    const color = opts.color || "1E293B";
+    const fill = opts.fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${opts.fill}"/>` : "";
+    const bold = opts.bold ? "<w:b/><w:bCs/>" : "";
+    const sz = opts.sz || 17;
+    return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${fill}<w:tcMar><w:top w:w="80" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:left w:w="90" w:type="dxa"/><w:right w:w="90" w:type="dxa"/></w:tcMar><w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="220" w:lineRule="auto"/><w:jc w:val="${align}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>${bold}<w:color w:val="${color}"/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p></w:tc>`;
+  };
+
+  const titleXml = `<w:p><w:pPr><w:spacing w:before="0" w:after="60"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/><w:color w:val="0F172A"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr><w:t>Previous Bill Changes Goods Information</w:t></w:r></w:p>`;
+
+  const metaParts = [parsedData.storeName, parsedData.fromText, parsedData.toText].filter(Boolean).join("   |   ");
+  const metaXml = metaParts
+    ? `<w:p><w:pPr><w:spacing w:before="0" w:after="80"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:color w:val="475569"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(metaParts)}</w:t></w:r></w:p>`
+    : "";
+
+  const legendXml = `<w:p><w:pPr><w:spacing w:before="0" w:after="140"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/><w:color w:val="0000FF"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">■ Previous Bill (Blue = Old Deleted Bill)     </w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/><w:color w:val="B45309"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t>■ Changed Bill (Yellow = New Bill)</w:t></w:r></w:p>`;
+
+  const gridColsXml = colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join("");
+  const headerCellsXml = headers
+    .map((h, idx) =>
+      makeCell(h, colWidths[idx], {
+        align: idx >= 6 && idx <= 7 ? "right" : idx === 8 || idx <= 1 ? "center" : "left",
+        color: "FFFFFF",
+        fill: "1E293B",
+        bold: true,
+        sz: 17,
+      })
+    )
+    .join("");
+  const headerRowXml = `<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>${headerCellsXml}</w:tr>`;
+
+  const dataRowsXml = parsedData.rows
+    .map((r) => {
+      const isBlue = r.type === "BLUE";
+      const fill = isBlue ? "EFF6FF" : "FEF9C3";
+      const color = isBlue ? "0000FF" : "854D0E";
+      const typeText = isBlue ? "Previous" : "Changed";
+      const vals = [
+        typeText,
+        r.saleDate,
+        r.billNo,
+        r.goodsName,
+        r.barcodeNo,
+        r.styleNo,
+        String(r.unitPrice),
+        String(r.discount),
+        r.paymentType,
+      ];
+      const cellsXml = vals
+        .map((val, idx) =>
+          makeCell(val, colWidths[idx], {
+            align: idx >= 6 && idx <= 7 ? "right" : idx === 8 || idx <= 1 ? "center" : "left",
+            color,
+            fill,
+            bold: idx === 0 || idx === 2,
+            sz: 17,
+          })
+        )
+        .join("");
+      return `<w:tr><w:trPr><w:cantSplit/></w:trPr>${cellsXml}</w:tr>`;
+    })
+    .join("");
+
+  const tblXml = `<w:tbl><w:tblPr><w:tblW w:w="11160" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/></w:tblBorders></w:tblPr><w:tblGrid>${gridColsXml}</w:tblGrid>${headerRowXml}${dataRowsXml}</w:tbl>`;
+
+  const summaryXml = parsedData.summaryText
+    ? `<w:p><w:pPr><w:spacing w:before="140" w:after="0"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/><w:color w:val="0F172A"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(parsedData.summaryText)}</w:t></w:r></w:p>`
+    : "";
+
+  const newDocXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${docOpenTag}<w:body>${titleXml}${metaXml}${legendXml}${tblXml}${summaryXml}${sectPrXml}</w:body></w:document>`;
+
+  zip.file("word/document.xml", newDocXml);
+  return await zip.generateAsync({
+    type: "blob",
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    compression: "DEFLATE",
+  });
+}
+
+// XML parser for EBS Exchange Docx ("Previous Bill Changes Goods Information"):
+// Extracts ONLY blue-colored Previous Bill rows (old bills deleted from EBS Daily Sales PDF).
+function parseExchangeDocx(xmlStr) {
+  const { rows } = extractExchangeDocxData(xmlStr);
+  return rows
+    .filter((r) => r.type === "BLUE")
+    .map((r) => ({
+      docSl: "EXCH",
+      saleDate: r.saleDate,
+      billNo: r.billNo,
+      goodsName: r.goodsName,
+      model: "",
+      barcode: r.styleNo,
+      unitPrice: r.unitPrice,
+      discount: r.discount,
+      paymentType: r.paymentType,
+    }));
 }
 
 // Join PDF text cells without inserting spaces around hyphens, slashes, or inner parentheses

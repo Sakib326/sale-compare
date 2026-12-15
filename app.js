@@ -15,6 +15,7 @@ let viewState = {
   ALL: [],
   posExchange: [],
   ebsExchange: [],
+  suggestions: [],
   stats: {},
 };
 let comparisonRows = [];
@@ -65,6 +66,11 @@ const posExchangeBody = document.getElementById("posExchangeBody");
 const posExchangeFoot = document.getElementById("posExchangeFoot");
 const ebsExchangeBody = document.getElementById("ebsExchangeBody");
 const ebsExchangeFoot = document.getElementById("ebsExchangeFoot");
+
+const suggestionsSection = document.getElementById("suggestionsSection");
+const suggestionsList = document.getElementById("suggestionsList");
+const suggestionsCountBadge = document.getElementById("suggestionsCountBadge");
+const suggestionsSummary = document.getElementById("suggestionsSummary");
 
 // Event Listeners
 excelInput.addEventListener("change", (e) => {
@@ -531,12 +537,21 @@ function executeComparison() {
   const totalDocCash = sumDocBucket(cashDoc);
   const totalDocCard = sumDocBucket(cardDoc);
 
+  const suggestions = buildPosSuggestions({
+    cardRows: cardResult.rows,
+    cashRows: cashResult.rows,
+    posExchange,
+    ebsExchange,
+    excelItems,
+  });
+
   viewState = {
     CARD: cardResult.rows,
     CASH: cashResult.rows,
     ALL: allRows,
     posExchange: posExchange,
     ebsExchange: ebsExchange,
+    suggestions: suggestions,
     stats: {
       CARD: {
         matched: cardResult.matchedCount,
@@ -698,6 +713,8 @@ function runBucketComparison(xlList, docList) {
         docDiscount: d.discount,
         discDiff: discDiff,
         docPaymentType: d.paymentType || "",
+        paymentMode: e.paymentMode,
+        isExchangeInvoice: Boolean(e.isExchangeInvoice),
       });
     } else {
       excelUnmatchedCount++;
@@ -716,6 +733,8 @@ function runBucketComparison(xlList, docList) {
         discount: e.discount,
         docDiscount: "NOT MATCHED",
         discDiff: "NOT MATCHED",
+        paymentMode: e.paymentMode,
+        isExchangeInvoice: Boolean(e.isExchangeInvoice),
       });
     }
   }
@@ -812,6 +831,265 @@ function switchView(view) {
     }
     renderFilteredRows();
   }
+
+  renderSuggestions(view);
+}
+
+// Build actionable Easy POS fix suggestions (since EBS cannot be modified)
+function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, excelItems }) {
+  const suggestions = [];
+
+  // Map barcode -> list of all POS Excel invoices carrying that positive item
+  const invoicesByBarcode = new Map();
+  for (const e of excelItems) {
+    if (e.isExchanged) continue;
+    const bc = (e.barcode || "").trim().toUpperCase();
+    if (!bc) continue;
+    if (!invoicesByBarcode.has(bc)) invoicesByBarcode.set(bc, []);
+    if (e.invoiceNo && !invoicesByBarcode.get(bc).includes(e.invoiceNo)) {
+      invoicesByBarcode.get(bc).push(e.invoiceNo);
+    }
+  }
+
+  const cardXlOnly = cardRows.filter((r) => r.status === "EXCEL_ONLY");
+  const cashXlOnly = cashRows.filter((r) => r.status === "EXCEL_ONLY");
+  const cardDocOnly = cardRows.filter((r) => r.status === "DOC_ONLY");
+  const cashDocOnly = cashRows.filter((r) => r.status === "DOC_ONLY");
+
+  const cardXlUsed = new Array(cardXlOnly.length).fill(false);
+  const cashXlUsed = new Array(cashXlOnly.length).fill(false);
+  const cardDocUsed = new Array(cardDocOnly.length).fill(false);
+  const cashDocUsed = new Array(cashDocOnly.length).fill(false);
+
+  const itemsMatchKey = (xl, doc) => {
+    const eBar = (xl.barcode || "").trim().toUpperCase();
+    const dBar = (doc.barcode || "").trim().toUpperCase();
+    if (eBar && dBar && eBar === dBar) return true;
+    const eMod = normalizeCode(xl.model);
+    const dMod = normalizeCode(doc.model);
+    return Boolean(eMod && dMod && (eMod === dMod || eMod.includes(dMod) || dMod.includes(eMod)));
+  };
+
+  // 1. Detect cross-bucket Payment Mode mismatches (POS Cash vs EBS Card, or POS Card vs EBS Cash)
+  const pairPaymentMismatch = (xlArr, xlUsedArr, xlMode, docArr, docUsedArr, docMode) => {
+    for (let xi = 0; xi < xlArr.length; xi++) {
+      if (xlUsedArr[xi]) continue;
+      for (let di = 0; di < docArr.length; di++) {
+        if (!docUsedArr[di] && itemsMatchKey(xlArr[xi], docArr[di])) {
+          xlUsedArr[xi] = true;
+          docUsedArr[di] = true;
+          const xl = xlArr[xi];
+          const doc = docArr[di];
+          suggestions.push({
+            severity: "warn",
+            badge: "Payment Mode Fix",
+            screens: ["CARD", "CASH", "ALL"],
+            title: `Edit Invoice ${xl.excelInvoiceNo} in Easy POS: Change ${xlMode} → ${docMode}`,
+            detail: `POS recorded "${xl.productName}" (${xl.barcode || xl.model}) as ${xlMode}, while EBS bill ${doc.pdfBillNo} recorded it as ${doc.docPaymentType || docMode}. Update payment type in Easy POS to match EBS.`,
+            invoice: xl.excelInvoiceNo,
+            ebsRef: doc.pdfBillNo,
+            amount: xl.unitPrice,
+          });
+          break;
+        }
+      }
+    }
+  };
+  pairPaymentMismatch(cashXlOnly, cashXlUsed, "Cash", cardDocOnly, cardDocUsed, "Card");
+  pairPaymentMismatch(cardXlOnly, cardXlUsed, "Card", cashDocOnly, cashDocUsed, "Cash");
+
+  // 2. Check unpaired EXCEL_ONLY items against EBS Exchange Doc Yellow bills omitted from PDF, or flag to void/return
+  const missingYellow = (ebsExchange || []).filter((r) => r.type === "YELLOW" && r.dateMatched && !r.inPdf);
+  const yellowUsed = new Array(missingYellow.length).fill(false);
+
+  const processExcelOnly = (xlArr, xlUsedArr, scope) => {
+    for (let xi = 0; xi < xlArr.length; xi++) {
+      if (xlUsedArr[xi]) continue;
+      const xl = xlArr[xi];
+      const xlBar = (xl.barcode || "").trim().toUpperCase();
+
+      // Check if explained by an EBS Yellow Changed Bill omitted from PDF
+      let matchedYellowIdx = -1;
+      for (let yi = 0; yi < missingYellow.length; yi++) {
+        if (!yellowUsed[yi] && (missingYellow[yi].styleNo || "").trim().toUpperCase() === xlBar && xlBar) {
+          matchedYellowIdx = yi;
+          break;
+        }
+      }
+
+      if (matchedYellowIdx !== -1) {
+        yellowUsed[matchedYellowIdx] = true;
+        const y = missingYellow[matchedYellowIdx];
+        suggestions.push({
+          severity: "info",
+          badge: "No POS Edit (Exchange Yellow)",
+          screens: [scope, "EXCHANGE", "ALL"],
+          title: `Keep ${xl.excelInvoiceNo} (${xl.productName}) — Omitted from EBS PDF`,
+          detail: `Easy POS invoice ${xl.excelInvoiceNo} (${xl.barcode}, Price: ${xl.unitPrice}) matches EBS Exchange Doc Changed Bill ${y.billNo} (${y.saleDate}), which was omitted from the EBS Daily Sales PDF. No edit needed in Easy POS.`,
+          invoice: xl.excelInvoiceNo,
+          ebsRef: y.billNo,
+          amount: xl.unitPrice,
+        });
+        continue;
+      }
+
+      const allInvs = invoicesByBarcode.get(xlBar) || [xl.excelInvoiceNo];
+      const invHint = allInvs.length > 1 ? ` All POS invoices with this barcode: ${allInvs.join(", ")}.` : "";
+      const exchHint = xl.isExchangeInvoice
+        ? ` This item is on exchange invoice ${xl.excelInvoiceNo}; verify whether EBS kept the original bill instead of adding this item.`
+        : "";
+      const screens = xl.isExchangeInvoice ? [scope, "EXCHANGE", "ALL"] : [scope, "ALL"];
+
+      suggestions.push({
+        severity: "action",
+        badge: "Void / Return in Easy POS",
+        screens,
+        title: `Edit or Return 1 pc in Easy POS: ${xl.excelInvoiceNo} (${xl.productName})`,
+        detail: `Easy POS has 1 extra "${xl.productName}" (${xl.model || "-"} / ${xl.barcode || "-"}, Price: ${xl.unitPrice}) under ${scope} that is not in EBS.${invHint}${exchHint}`,
+        invoice: xl.excelInvoiceNo,
+        ebsRef: "Not in EBS",
+        amount: xl.unitPrice,
+      });
+    }
+  };
+  processExcelOnly(cardXlOnly, cardXlUsed, "CARD");
+  processExcelOnly(cashXlOnly, cashXlUsed, "CASH");
+
+  // 3. Check unpaired DOC_ONLY items (Missing in Easy POS -> Add or Sync Exchange)
+  const processDocOnly = (docArr, docUsedArr, scope) => {
+    for (let di = 0; di < docArr.length; di++) {
+      if (docUsedArr[di]) continue;
+      const doc = docArr[di];
+      if (doc.docSl === "EXCH") {
+        suggestions.push({
+          severity: "warn",
+          badge: "Exchange Sync (Blue Old Bill)",
+          screens: [scope, "EXCHANGE", "ALL"],
+          title: `Check Exchange History in Easy POS for EBS ${doc.pdfBillNo} (${doc.productName})`,
+          detail: `EBS Exchange Doc shows old bill ${doc.pdfBillNo} (${doc.barcode}, Price: ${doc.docUnitPrice}, ${doc.docPaymentType || scope}) was sold and exchanged on the same date, but no matching sale exists in Easy POS. Check if Easy POS skipped billing this item before exchanging, or returned a different barcode.`,
+          invoice: "Missing in POS",
+          ebsRef: doc.pdfBillNo,
+          amount: doc.docUnitPrice,
+        });
+      } else {
+        suggestions.push({
+          severity: "action",
+          badge: "Add Bill in Easy POS",
+          screens: [scope, "ALL"],
+          title: `Add Missing Sale in Easy POS: EBS Bill ${doc.pdfBillNo} (${doc.productName})`,
+          detail: `EBS Daily Sales PDF has "${doc.productName}" (${doc.model || "-"} / ${doc.barcode || "-"}, Price: ${doc.docUnitPrice}, Payment: ${doc.docPaymentType || scope}) on bill ${doc.pdfBillNo}, which is missing from Easy POS. Add this 1 pc sale in Easy POS under ${scope}.`,
+          invoice: "Add in POS",
+          ebsRef: doc.pdfBillNo,
+          amount: doc.docUnitPrice,
+        });
+      }
+    }
+  };
+  processDocOnly(cardDocOnly, cardDocUsed, "CARD");
+  processDocOnly(cashDocOnly, cashDocUsed, "CASH");
+
+  // 4. Price or Discount discrepancies on matched rows (> 1 difference)
+  const checkMatchedDiffs = (rows, scope) => {
+    for (const r of rows) {
+      if (r.status !== "MATCHED" && r.status !== "PREFIX_MISMATCH") continue;
+      const pDiff = typeof r.priceDiff === "number" ? r.priceDiff : 0;
+      const dDiff = typeof r.discDiff === "number" ? r.discDiff : 0;
+      if (Math.abs(pDiff) > 1 || Math.abs(dDiff) > 1) {
+        const parts = [];
+        if (Math.abs(pDiff) > 1) parts.push(`Unit Price: POS ${r.unitPrice} vs EBS ${r.docUnitPrice} (${pDiff > 0 ? "+" : ""}${pDiff.toFixed(2)})`);
+        if (Math.abs(dDiff) > 1) parts.push(`Discount: POS ${r.discount} vs EBS ${r.docDiscount} (${dDiff > 0 ? "+" : ""}${dDiff.toFixed(2)})`);
+        suggestions.push({
+          severity: "warn",
+          badge: r.isOnlineVat ? "Price / Online VAT Check" : "Price / Discount Fix",
+          screens: [scope, "ALL"],
+          title: `Check/Edit Invoice ${r.excelInvoiceNo} in Easy POS (${r.productName})`,
+          detail: `${parts.join(" | ")} against EBS bill ${r.pdfBillNo}.${r.isOnlineVat ? " (Verify if Online-15% VAT accounts for the price difference.)" : " Update Easy POS to match EBS."}`,
+          invoice: r.excelInvoiceNo,
+          ebsRef: r.pdfBillNo,
+          amount: r.unitPrice,
+        });
+      }
+    }
+  };
+  checkMatchedDiffs(cardRows, "CARD");
+  checkMatchedDiffs(cashRows, "CASH");
+
+  // 5. Check POS Exchange vs EBS Exchange alignment (when POS has returns without matching Blue, or vice versa)
+  const posReturnCount = (posExchange || []).filter((r) => r.isExchanged).length;
+  const ebsBlueSameDate = (ebsExchange || []).filter((r) => r.type === "BLUE" && r.dateMatched).length;
+  if (posReturnCount > 0 && ebsBlueSameDate === 0 && (ebsExchange || []).length === 0) {
+    suggestions.push({
+      severity: "info",
+      badge: "Upload Exchange Doc",
+      screens: ["EXCHANGE", "ALL"],
+      title: `POS has ${posReturnCount} Return (Qty -1) row(s), but no EBS Exchange Doc uploaded`,
+      detail: `Upload the EBS Exchange Doc (.docx) in Card 3 to verify old deleted EBS bills against Easy POS returns.`,
+      invoice: `${posReturnCount} Return(s)`,
+      ebsRef: "No Docx",
+      amount: "-",
+    });
+  }
+
+  return suggestions;
+}
+
+function renderSuggestions(view) {
+  if (!suggestionsSection || !suggestionsList) return;
+  const allSugg = viewState.suggestions || [];
+  const visible = allSugg.filter((s) => s.screens.includes(view));
+
+  suggestionsSection.style.display = "block";
+  suggestionsList.innerHTML = "";
+
+  const actionCount = visible.filter((s) => s.severity === "action" || s.severity === "warn").length;
+  if (suggestionsCountBadge) {
+    suggestionsCountBadge.textContent = `${actionCount} action${actionCount === 1 ? "" : "s"} (${visible.length} total)`;
+  }
+  if (suggestionsSummary) {
+    suggestionsSummary.textContent =
+      view === "ALL"
+        ? "All Easy POS edits recommended across Card, Cash, and Exchange to match EBS."
+        : `Easy POS edits recommended for ${view} screen to match EBS (read-only).`;
+  }
+
+  if (visible.length === 0) {
+    const okCard = document.createElement("div");
+    okCard.className = "suggestion-card sev-ok";
+    okCard.innerHTML = `
+      <div class="suggestion-main">
+        <div class="suggestion-title-row">
+          <span class="suggestion-badge">Matched</span>
+          <span class="suggestion-title">All Clear — No changes needed in Easy POS for ${escapeHtml(view)}</span>
+        </div>
+        <div class="suggestion-detail">Every item in this view reconciles cleanly with EBS.</div>
+      </div>
+    `;
+    suggestionsList.appendChild(okCard);
+    return;
+  }
+
+  visible.forEach((s, idx) => {
+    const card = document.createElement("div");
+    card.className = `suggestion-card sev-${s.severity}`;
+    const amtText = typeof s.amount === "number"
+      ? s.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : escapeHtml(s.amount || "-");
+    card.innerHTML = `
+      <div class="suggestion-main">
+        <div class="suggestion-title-row">
+          <span class="suggestion-badge">${idx + 1}. ${escapeHtml(s.badge)}</span>
+          <span class="suggestion-title">${escapeHtml(s.title)}</span>
+        </div>
+        <div class="suggestion-detail">${escapeHtml(s.detail)}</div>
+      </div>
+      <div class="suggestion-meta">
+        <span>POS: <strong>${escapeHtml(s.invoice)}</strong></span>
+        <span>EBS: <strong>${escapeHtml(s.ebsRef)}</strong></span>
+        <span>Amt: <strong>${amtText}</strong></span>
+      </div>
+    `;
+    suggestionsList.appendChild(card);
+  });
 }
 
 function renderExchangeView() {
@@ -1869,6 +2147,26 @@ downloadBtn.addEventListener("click", () => {
   ];
   XLSX.utils.book_append_sheet(workbook, exchSheet, "Exchange");
   XLSX.utils.book_append_sheet(workbook, buildComparisonWorksheet(viewState.ALL), "All Combined");
+
+  const suggExport = (viewState.suggestions || []).map((s, idx) => ({
+    "#": idx + 1,
+    Severity: s.severity.toUpperCase(),
+    Action: s.badge,
+    Screens: s.screens.join(", "),
+    "POS Invoice": s.invoice,
+    "EBS Bill Ref": s.ebsRef,
+    Amount: s.amount,
+    "Suggestion Title": s.title,
+    Details: s.detail,
+  }));
+  const suggSheet = XLSX.utils.json_to_sheet(
+    suggExport.length ? suggExport : [{ "#": 1, Action: "Matched", Details: "No changes needed in Easy POS." }]
+  );
+  suggSheet["!cols"] = [
+    { wch: 6 }, { wch: 10 }, { wch: 24 }, { wch: 18 }, { wch: 22 },
+    { wch: 16 }, { wch: 12 }, { wch: 44 }, { wch: 64 },
+  ];
+  XLSX.utils.book_append_sheet(workbook, suggSheet, "Easy POS Suggestions");
 
   XLSX.writeFile(workbook, "Sales_Reconciliation_Comparison.xlsx");
 });

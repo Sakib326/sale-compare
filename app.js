@@ -71,6 +71,9 @@ const suggestionsSection = document.getElementById("suggestionsSection");
 const suggestionsList = document.getElementById("suggestionsList");
 const suggestionsCountBadge = document.getElementById("suggestionsCountBadge");
 const suggestionsSummary = document.getElementById("suggestionsSummary");
+const finalCashChangeEl = document.getElementById("finalCashChange");
+const finalCardChangeEl = document.getElementById("finalCardChange");
+const finalAmountChangeEl = document.getElementById("finalAmountChange");
 
 // Event Listeners
 excelInput.addEventListener("change", (e) => {
@@ -880,15 +883,24 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
           docUsedArr[di] = true;
           const xl = xlArr[xi];
           const doc = docArr[di];
+          const amt = (typeof xl.unitPrice === "number" ? xl.unitPrice : parseFloat(String(xl.unitPrice).replace(/,/g, "")) || 0)
+            - (typeof xl.discount === "number" ? xl.discount : parseFloat(String(xl.discount).replace(/,/g, "")) || 0);
+          const cashDelta = docMode === "Cash" ? amt : -amt;
+          const cardDelta = docMode === "Card" ? amt : -amt;
           suggestions.push({
             severity: "warn",
             badge: "Payment Mode Fix",
+            scopeLabel: `${xlMode} → ${docMode}`,
             screens: ["CARD", "CASH", "ALL"],
             title: `Edit Invoice ${xl.excelInvoiceNo} in Easy POS: Change ${xlMode} → ${docMode}`,
             detail: `POS recorded "${xl.productName}" (${xl.barcode || xl.model}) as ${xlMode}, while EBS bill ${doc.pdfBillNo} recorded it as ${doc.docPaymentType || docMode}. Update payment type in Easy POS to match EBS.`,
             invoice: xl.excelInvoiceNo,
             ebsRef: doc.pdfBillNo,
             amount: xl.unitPrice,
+            cashDelta,
+            cardDelta,
+            netDelta: 0,
+            changeLabel: `Cash ${cashDelta >= 0 ? "+" : ""}${cashDelta.toFixed(2)} / Card ${cardDelta >= 0 ? "+" : ""}${cardDelta.toFixed(2)}`,
           });
           break;
         }
@@ -919,17 +931,7 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
 
       if (matchedYellowIdx !== -1) {
         yellowUsed[matchedYellowIdx] = true;
-        const y = missingYellow[matchedYellowIdx];
-        suggestions.push({
-          severity: "info",
-          badge: "No POS Edit (Exchange Yellow)",
-          screens: [scope, "EXCHANGE", "ALL"],
-          title: `Keep ${xl.excelInvoiceNo} (${xl.productName}) — Omitted from EBS PDF`,
-          detail: `Easy POS invoice ${xl.excelInvoiceNo} (${xl.barcode}, Price: ${xl.unitPrice}) matches EBS Exchange Doc Changed Bill ${y.billNo} (${y.saleDate}), which was omitted from the EBS Daily Sales PDF. No edit needed in Easy POS.`,
-          invoice: xl.excelInvoiceNo,
-          ebsRef: y.billNo,
-          amount: xl.unitPrice,
-        });
+        // Explained by EBS Exchange Doc Changed Bill omitted from PDF — no Easy POS action needed
         continue;
       }
 
@@ -940,15 +942,23 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
         : "";
       const screens = xl.isExchangeInvoice ? [scope, "EXCHANGE", "ALL"] : [scope, "ALL"];
 
+      const amt = (typeof xl.unitPrice === "number" ? xl.unitPrice : parseFloat(String(xl.unitPrice).replace(/,/g, "")) || 0)
+        - (typeof xl.discount === "number" ? xl.discount : parseFloat(String(xl.discount).replace(/,/g, "")) || 0);
+      const netDelta = -amt;
       suggestions.push({
         severity: "action",
         badge: "Void / Return in Easy POS",
+        scopeLabel: xl.isExchangeInvoice ? `${scope} · Exchange` : scope,
         screens,
         title: `Edit or Return 1 pc in Easy POS: ${xl.excelInvoiceNo} (${xl.productName})`,
         detail: `Easy POS has 1 extra "${xl.productName}" (${xl.model || "-"} / ${xl.barcode || "-"}, Price: ${xl.unitPrice}) under ${scope} that is not in EBS.${invHint}${exchHint}`,
         invoice: xl.excelInvoiceNo,
         ebsRef: "Not in EBS",
         amount: xl.unitPrice,
+        cashDelta: scope === "CASH" ? netDelta : 0,
+        cardDelta: scope === "CARD" ? netDelta : 0,
+        netDelta,
+        changeLabel: `${netDelta.toFixed(2)} (${scope})`,
       });
     }
   };
@@ -960,27 +970,39 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
     for (let di = 0; di < docArr.length; di++) {
       if (docUsedArr[di]) continue;
       const doc = docArr[di];
+      const docNet = (typeof doc.docUnitPrice === "number" ? doc.docUnitPrice : parseFloat(String(doc.docUnitPrice).replace(/,/g, "")) || 0)
+        - (typeof doc.docDiscount === "number" ? doc.docDiscount : parseFloat(String(doc.docDiscount).replace(/,/g, "")) || 0);
       if (doc.docSl === "EXCH") {
         suggestions.push({
           severity: "warn",
           badge: "Exchange Sync (Blue Old Bill)",
+          scopeLabel: `${scope} · Exchange`,
           screens: [scope, "EXCHANGE", "ALL"],
           title: `Check Exchange History in Easy POS for EBS ${doc.pdfBillNo} (${doc.productName})`,
           detail: `EBS Exchange Doc shows old bill ${doc.pdfBillNo} (${doc.barcode}, Price: ${doc.docUnitPrice}, ${doc.docPaymentType || scope}) was sold and exchanged on the same date, but no matching sale exists in Easy POS. Check if Easy POS skipped billing this item before exchanging, or returned a different barcode.`,
           invoice: "Missing in POS",
           ebsRef: doc.pdfBillNo,
           amount: doc.docUnitPrice,
+          cashDelta: 0,
+          cardDelta: 0,
+          netDelta: 0,
+          changeLabel: "0.00 (Verify Exchange)",
         });
       } else {
         suggestions.push({
           severity: "action",
           badge: "Add Bill in Easy POS",
+          scopeLabel: scope,
           screens: [scope, "ALL"],
           title: `Add Missing Sale in Easy POS: EBS Bill ${doc.pdfBillNo} (${doc.productName})`,
           detail: `EBS Daily Sales PDF has "${doc.productName}" (${doc.model || "-"} / ${doc.barcode || "-"}, Price: ${doc.docUnitPrice}, Payment: ${doc.docPaymentType || scope}) on bill ${doc.pdfBillNo}, which is missing from Easy POS. Add this 1 pc sale in Easy POS under ${scope}.`,
           invoice: "Add in POS",
           ebsRef: doc.pdfBillNo,
           amount: doc.docUnitPrice,
+          cashDelta: scope === "CASH" ? docNet : 0,
+          cardDelta: scope === "CARD" ? docNet : 0,
+          netDelta: docNet,
+          changeLabel: `+${docNet.toFixed(2)} (${scope})`,
         });
       }
     }
@@ -998,15 +1020,21 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
         const parts = [];
         if (Math.abs(pDiff) > 1) parts.push(`Unit Price: POS ${r.unitPrice} vs EBS ${r.docUnitPrice} (${pDiff > 0 ? "+" : ""}${pDiff.toFixed(2)})`);
         if (Math.abs(dDiff) > 1) parts.push(`Discount: POS ${r.discount} vs EBS ${r.docDiscount} (${dDiff > 0 ? "+" : ""}${dDiff.toFixed(2)})`);
+        const delta = Math.round((dDiff - pDiff) * 100) / 100;
         suggestions.push({
           severity: "warn",
           badge: r.isOnlineVat ? "Price / Online VAT Check" : "Price / Discount Fix",
+          scopeLabel: scope,
           screens: [scope, "ALL"],
           title: `Check/Edit Invoice ${r.excelInvoiceNo} in Easy POS (${r.productName})`,
           detail: `${parts.join(" | ")} against EBS bill ${r.pdfBillNo}.${r.isOnlineVat ? " (Verify if Online-15% VAT accounts for the price difference.)" : " Update Easy POS to match EBS."}`,
           invoice: r.excelInvoiceNo,
           ebsRef: r.pdfBillNo,
           amount: r.unitPrice,
+          cashDelta: scope === "CASH" ? delta : 0,
+          cardDelta: scope === "CARD" ? delta : 0,
+          netDelta: delta,
+          changeLabel: `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} (${scope})`,
         });
       }
     }
@@ -1021,35 +1049,73 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
     suggestions.push({
       severity: "info",
       badge: "Upload Exchange Doc",
+      scopeLabel: "EXCHANGE",
       screens: ["EXCHANGE", "ALL"],
       title: `POS has ${posReturnCount} Return (Qty -1) row(s), but no EBS Exchange Doc uploaded`,
       detail: `Upload the EBS Exchange Doc (.docx) in Card 3 to verify old deleted EBS bills against Easy POS returns.`,
       invoice: `${posReturnCount} Return(s)`,
       ebsRef: "No Docx",
       amount: "-",
+      cashDelta: 0,
+      cardDelta: 0,
+      netDelta: 0,
+      changeLabel: "0.00",
     });
   }
 
   return suggestions;
 }
 
-function renderSuggestions(view) {
+function formatDeltaValue(val) {
+  const num = Math.round((Number(val) || 0) * 100) / 100;
+  const sign = num > 0 ? "+" : "";
+  return `${sign}${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function applyDeltaClass(el, val) {
+  if (!el) return;
+  el.classList.remove("pos", "neg");
+  const num = Math.round((Number(val) || 0) * 100) / 100;
+  if (num > 0) el.classList.add("pos");
+  else if (num < 0) el.classList.add("neg");
+}
+
+function renderSuggestions() {
   if (!suggestionsSection || !suggestionsList) return;
-  const allSugg = viewState.suggestions || [];
-  const visible = allSugg.filter((s) => s.screens.includes(view));
+  // Always show ALL suggestions across Card, Cash, and Exchange independent of active tab
+  const visible = viewState.suggestions || [];
 
   suggestionsSection.style.display = "block";
   suggestionsList.innerHTML = "";
 
-  const actionCount = visible.filter((s) => s.severity === "action" || s.severity === "warn").length;
+  let totalCashDelta = 0;
+  let totalCardDelta = 0;
+  let totalNetDelta = 0;
+  for (const s of visible) {
+    totalCashDelta += Number(s.cashDelta) || 0;
+    totalCardDelta += Number(s.cardDelta) || 0;
+    totalNetDelta += Number(s.netDelta) || 0;
+  }
+
+  if (finalCashChangeEl) {
+    finalCashChangeEl.textContent = formatDeltaValue(totalCashDelta);
+    applyDeltaClass(finalCashChangeEl, totalCashDelta);
+  }
+  if (finalCardChangeEl) {
+    finalCardChangeEl.textContent = formatDeltaValue(totalCardDelta);
+    applyDeltaClass(finalCardChangeEl, totalCardDelta);
+  }
+  if (finalAmountChangeEl) {
+    finalAmountChangeEl.textContent = formatDeltaValue(totalNetDelta);
+    applyDeltaClass(finalAmountChangeEl, totalNetDelta);
+  }
+
   if (suggestionsCountBadge) {
-    suggestionsCountBadge.textContent = `${actionCount} action${actionCount === 1 ? "" : "s"} (${visible.length} total)`;
+    suggestionsCountBadge.textContent = `${visible.length} action${visible.length === 1 ? "" : "s"}`;
   }
   if (suggestionsSummary) {
     suggestionsSummary.textContent =
-      view === "ALL"
-        ? "All Easy POS edits recommended across Card, Cash, and Exchange to match EBS."
-        : `Easy POS edits recommended for ${view} screen to match EBS (read-only).`;
+      "Complete list of Easy POS edits across Card, Cash, and Exchange (independent of tab selection).";
   }
 
   if (visible.length === 0) {
@@ -1059,9 +1125,9 @@ function renderSuggestions(view) {
       <div class="suggestion-main">
         <div class="suggestion-title-row">
           <span class="suggestion-badge">Matched</span>
-          <span class="suggestion-title">All Clear — No changes needed in Easy POS for ${escapeHtml(view)}</span>
+          <span class="suggestion-title">All Clear — No changes needed in Easy POS</span>
         </div>
-        <div class="suggestion-detail">Every item in this view reconciles cleanly with EBS.</div>
+        <div class="suggestion-detail">Every Card, Cash, and Exchange item reconciles cleanly with EBS.</div>
       </div>
     `;
     suggestionsList.appendChild(okCard);
@@ -1074,10 +1140,12 @@ function renderSuggestions(view) {
     const amtText = typeof s.amount === "number"
       ? s.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : escapeHtml(s.amount || "-");
+    const scopeTag = s.scopeLabel ? `<span class="scope-pill">${escapeHtml(s.scopeLabel)}</span>` : "";
     card.innerHTML = `
       <div class="suggestion-main">
         <div class="suggestion-title-row">
           <span class="suggestion-badge">${idx + 1}. ${escapeHtml(s.badge)}</span>
+          ${scopeTag}
           <span class="suggestion-title">${escapeHtml(s.title)}</span>
         </div>
         <div class="suggestion-detail">${escapeHtml(s.detail)}</div>
@@ -1086,6 +1154,7 @@ function renderSuggestions(view) {
         <span>POS: <strong>${escapeHtml(s.invoice)}</strong></span>
         <span>EBS: <strong>${escapeHtml(s.ebsRef)}</strong></span>
         <span>Amt: <strong>${amtText}</strong></span>
+        <span>Change: <strong>${escapeHtml(s.changeLabel || "0.00")}</strong></span>
       </div>
     `;
     suggestionsList.appendChild(card);
@@ -2148,23 +2217,46 @@ downloadBtn.addEventListener("click", () => {
   XLSX.utils.book_append_sheet(workbook, exchSheet, "Exchange");
   XLSX.utils.book_append_sheet(workbook, buildComparisonWorksheet(viewState.ALL), "All Combined");
 
-  const suggExport = (viewState.suggestions || []).map((s, idx) => ({
+  const suggList = viewState.suggestions || [];
+  const suggExport = suggList.map((s, idx) => ({
     "#": idx + 1,
     Severity: s.severity.toUpperCase(),
     Action: s.badge,
-    Screens: s.screens.join(", "),
+    Scope: s.scopeLabel || s.screens.join(", "),
     "POS Invoice": s.invoice,
     "EBS Bill Ref": s.ebsRef,
     Amount: s.amount,
+    "Cash Change": Math.round((Number(s.cashDelta) || 0) * 100) / 100,
+    "Card Change": Math.round((Number(s.cardDelta) || 0) * 100) / 100,
+    "Final Amount Change": Math.round((Number(s.netDelta) || 0) * 100) / 100,
     "Suggestion Title": s.title,
     Details: s.detail,
   }));
+  if (suggExport.length > 0) {
+    const sumCashD = suggList.reduce((a, s) => a + (Number(s.cashDelta) || 0), 0);
+    const sumCardD = suggList.reduce((a, s) => a + (Number(s.cardDelta) || 0), 0);
+    const sumNetD = suggList.reduce((a, s) => a + (Number(s.netDelta) || 0), 0);
+    suggExport.push({
+      "#": "",
+      Severity: "",
+      Action: "FINAL AMOUNT CHANGE",
+      Scope: "ALL",
+      "POS Invoice": "",
+      "EBS Bill Ref": "",
+      Amount: "",
+      "Cash Change": Math.round(sumCashD * 100) / 100,
+      "Card Change": Math.round(sumCardD * 100) / 100,
+      "Final Amount Change": Math.round(sumNetD * 100) / 100,
+      "Suggestion Title": "Total net impact on Easy POS after applying suggestions",
+      Details: "",
+    });
+  }
   const suggSheet = XLSX.utils.json_to_sheet(
-    suggExport.length ? suggExport : [{ "#": 1, Action: "Matched", Details: "No changes needed in Easy POS." }]
+    suggExport.length ? suggExport : [{ "#": 1, Action: "Matched", "Final Amount Change": 0, Details: "No changes needed in Easy POS." }]
   );
   suggSheet["!cols"] = [
     { wch: 6 }, { wch: 10 }, { wch: 24 }, { wch: 18 }, { wch: 22 },
-    { wch: 16 }, { wch: 12 }, { wch: 44 }, { wch: 64 },
+    { wch: 16 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 44 }, { wch: 64 },
   ];
   XLSX.utils.book_append_sheet(workbook, suggSheet, "Easy POS Suggestions");
 

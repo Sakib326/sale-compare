@@ -945,3 +945,67 @@ tfoot tr.footer-payment-row td {
   font-family: monospace;
   white-space: nowrap;
 }
+
+.suggestions-impact-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 14px 24px;
+  background: rgba(15, 23, 42, 0.35);
+  border-bottom: 1px solid var(--card-border);
+}
+
+@media (max-width: 700px) {
+  .suggestions-impact-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.impact-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.impact-item.highlight {
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.impact-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.impact-value {
+  font-size: 1rem;
+  font-weight: 800;
+  font-family: monospace;
+  color: #f8fafc;
+}
+
+.impact-value.pos {
+  color: #34d399;
+}
+
+.impact-value.neg {
+  color: #fb7185;
+}
+
+.scope-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}

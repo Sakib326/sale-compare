@@ -259,10 +259,24 @@
       <section class="suggestions-section" id="suggestionsSection" style="display: none">
         <div class="suggestions-header">
           <div>
-            <h2>Easy POS Action Suggestions <span class="suggestions-sub">(EBS is Read-Only)</span></h2>
+            <h2>Easy POS Action Suggestions <span class="suggestions-sub">(EBS is Read-Only · All Screens)</span></h2>
             <p id="suggestionsSummary">Exact bills to edit, add, or void in Easy POS so your ledger matches EBS.</p>
           </div>
           <div class="preview-badge" id="suggestionsCountBadge">0 actions</div>
+        </div>
+        <div class="suggestions-impact-bar" id="suggestionsImpactBar">
+          <div class="impact-item">
+            <span class="impact-label">Cash Change</span>
+            <span class="impact-value" id="finalCashChange">0.00</span>
+          </div>
+          <div class="impact-item">
+            <span class="impact-label">Card Change</span>
+            <span class="impact-value" id="finalCardChange">0.00</span>
+          </div>
+          <div class="impact-item highlight">
+            <span class="impact-label">Final Amount Change</span>
+            <span class="impact-value" id="finalAmountChange">0.00</span>
+          </div>
         </div>
         <div class="suggestions-list" id="suggestionsList"></div>
       </section>

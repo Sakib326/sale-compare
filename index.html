@@ -31,8 +31,9 @@
         <p class="subtitle">
           Upload <strong>POS Excel Ledger (.xlsx)</strong>,
           <strong>EBS Daily Sales PDF (.pdf)</strong>, and optionally
-          <strong>EBS Exchange Doc (.docx)</strong>. Merges blue deleted bills from the Exchange Doc when
-          <strong>Sale Date matches</strong>, and detects <strong>Exchanged</strong> items (<code>Quantity &lt; 0</code>) in POS Excel.
+          <strong>EBS Exchange Doc (.docx)</strong> &amp;
+          <strong>POS Exchange PDF (.pdf)</strong>. Merges blue deleted bills from EBS Exchange Doc when
+          <strong>Sale Date matches</strong>, detects old-date return mismatches, and checks <strong>Exchanged</strong> items (<code>Quantity &lt; 0</code>) in POS Excel.
         </p>
       </header>
 
@@ -145,6 +146,38 @@
             >
               ⬇ Download Fixed Docx
             </button>
+          </div>
+        </div>
+
+        <!-- POS Exchange PDF Uploader Card -->
+        <div class="upload-card" id="posExchDropZone">
+          <div class="card-icon excel-icon">
+            <svg
+              width="32"
+              height="32"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M17 1l4 4-4 4"></path>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <path d="M7 23l-4-4 4-4"></path>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </div>
+          <div class="card-content">
+            <h3>4. Upload POS Exchange PDF (.pdf)</h3>
+            <p>
+              Easy POS Exchange Report Summary (Optional · links RETURN &amp; NEW bills)
+            </p>
+            <label for="posExchInput" class="file-label" id="posExchLabel">
+              <span id="posExchFileName">Choose POS Exchange PDF</span>
+            </label>
+            <input type="file" id="posExchInput" accept=".pdf" />
+            <div class="file-status" id="posExchStatus">Optional file</div>
           </div>
         </div>
       </div>
@@ -438,6 +471,30 @@
               </thead>
               <tbody id="ebsExchangeBody"></tbody>
               <tfoot id="ebsExchangeFoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="exchange-subblock" style="margin-top: 24px">
+          <h3 class="exchange-subheading">3. POS Exchange Report PDF (.pdf) Entries</h3>
+          <div class="table-wrapper">
+            <table id="posExchPdfTable">
+              <thead>
+                <tr>
+                  <th>SL</th>
+                  <th>Ex. Date</th>
+                  <th>Type</th>
+                  <th>Bill Number</th>
+                  <th>Orig. Bill Date</th>
+                  <th>Product (Qty)</th>
+                  <th>Barcode</th>
+                  <th>Disc</th>
+                  <th>Total (Incl. VAT)</th>
+                  <th>Est. Excl. VAT</th>
+                </tr>
+              </thead>
+              <tbody id="posExchPdfBody"></tbody>
+              <tfoot id="posExchPdfFoot"></tfoot>
             </table>
           </div>
         </div>

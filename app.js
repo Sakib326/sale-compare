@@ -5,6 +5,7 @@ let docFile = null;
 let docFileName = "";
 let docItems = null;
 let exchangeDocItems = [];
+let posExchangePdfItems = [];
 let rawExchangeDocData = { rows: [] };
 let alignedDocxBlob = null;
 let alignedDocxFileName = "";
@@ -15,6 +16,7 @@ let viewState = {
   ALL: [],
   posExchange: [],
   ebsExchange: [],
+  posExchangePdf: [],
   suggestions: [],
   stats: {},
 };
@@ -66,6 +68,12 @@ const posExchangeBody = document.getElementById("posExchangeBody");
 const posExchangeFoot = document.getElementById("posExchangeFoot");
 const ebsExchangeBody = document.getElementById("ebsExchangeBody");
 const ebsExchangeFoot = document.getElementById("ebsExchangeFoot");
+const posExchInput = document.getElementById("posExchInput");
+const posExchFileNameSpan = document.getElementById("posExchFileName");
+const posExchStatus = document.getElementById("posExchStatus");
+const posExchDropZone = document.getElementById("posExchDropZone");
+const posExchPdfBody = document.getElementById("posExchPdfBody");
+const posExchPdfFoot = document.getElementById("posExchPdfFoot");
 
 const suggestionsSection = document.getElementById("suggestionsSection");
 const suggestionsList = document.getElementById("suggestionsList");
@@ -97,10 +105,20 @@ if (exchInput) {
   });
 }
 
+if (posExchInput) {
+  posExchInput.addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) handlePosExchangePdfFile(file);
+  });
+}
+
 setupDragAndDrop(excelDropZone, handleExcelFile);
 setupDragAndDrop(docDropZone, handleDocFile);
 if (exchDropZone) {
   setupDragAndDrop(exchDropZone, handleExchangeDocFile);
+}
+if (posExchDropZone) {
+  setupDragAndDrop(posExchDropZone, handlePosExchangePdfFile);
 }
 
 if (viewTabs) {
@@ -172,7 +190,29 @@ function handleExcelFile(file) {
   reader.readAsArrayBuffer(file);
 }
 
-function handleDocFile(file) {
+function readPdfDocumentFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        if (!window.pdfjsLib) {
+          throw new Error("PDF.js library failed to load.");
+        }
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+          "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+        const typedArray = new Uint8Array(e.target.result);
+        const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
+        resolve(pdfDoc);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error("Failed to read PDF file."));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function handleDocFile(file) {
   docFile = file;
   docFileName = file.name;
   docItems = null;
@@ -183,29 +223,46 @@ function handleDocFile(file) {
   docStatus.className = "file-status active";
   docDropZone.classList.add("loaded");
 
-  const reader = new FileReader();
-  reader.onload = async (e) => {
-    try {
-      if (!window.pdfjsLib) {
-        throw new Error("PDF.js library failed to load.");
-      }
-      pdfjsLib.GlobalWorkerOptions.workerSrc =
-        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-      const typedArray = new Uint8Array(e.target.result);
-      const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
-      docItems = await parseSalesPdf(pdfDoc);
-      docStatus.textContent = `✓ Loaded ${docItems.length} items from ${file.name}`;
-      checkReadyToCompare();
-    } catch (err) {
-      docItems = null;
-      docStatus.textContent = `✗ Error reading PDF: ${file.name}`;
-      docStatus.className = "file-status";
-      docDropZone.classList.remove("loaded");
-      checkReadyToCompare();
-      alert("Error reading Daily Sales PDF: " + err.message);
+  try {
+    const pdfDoc = await readPdfDocumentFromFile(file);
+    docItems = await parseSalesPdf(pdfDoc);
+    docStatus.textContent = `✓ Loaded ${docItems.length} items from ${file.name}`;
+    checkReadyToCompare();
+  } catch (err) {
+    docItems = null;
+    docStatus.textContent = `✗ Error reading PDF: ${file.name}`;
+    docStatus.className = "file-status";
+    docDropZone.classList.remove("loaded");
+    checkReadyToCompare();
+    alert("Error reading Daily Sales PDF: " + err.message);
+  }
+}
+
+async function handlePosExchangePdfFile(file) {
+  posExchangePdfItems = [];
+  if (posExchFileNameSpan) posExchFileNameSpan.textContent = "Change POS Exch PDF";
+  if (posExchStatus) {
+    posExchStatus.textContent = `⏳ Reading: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`;
+    posExchStatus.className = "file-status active";
+  }
+  if (posExchDropZone) posExchDropZone.classList.add("loaded");
+
+  try {
+    const pdfDoc = await readPdfDocumentFromFile(file);
+    posExchangePdfItems = await parsePosExchangePdf(pdfDoc);
+    const pairCount = new Set(posExchangePdfItems.map((r) => r.pairSl).filter(Boolean)).size;
+    if (posExchStatus) {
+      posExchStatus.textContent = `✓ Loaded ${posExchangePdfItems.length} rows (${pairCount} pair${pairCount === 1 ? "" : "s"}) from ${file.name}`;
     }
-  };
-  reader.readAsArrayBuffer(file);
+  } catch (err) {
+    posExchangePdfItems = [];
+    if (posExchStatus) {
+      posExchStatus.textContent = `✗ Error reading POS Exchange PDF`;
+      posExchStatus.className = "file-status";
+    }
+    if (posExchDropZone) posExchDropZone.classList.remove("loaded");
+    alert("Error reading POS Exchange PDF: " + err.message);
+  }
 }
 
 function handleExchangeDocFile(file) {
@@ -289,6 +346,7 @@ function executeComparison() {
     billDiscount: -1,
     subTotal: -1,
     paymentCash: -1,
+    returnAmount: -1,
     paymentPos: -1,
     paymentMfs: -1,
     refundCredit: -1,
@@ -314,7 +372,8 @@ function executeComparison() {
         else if (col === "discount" || col === "dis") colIndices.discount = idx;
         else if (col === "bill discount" || col === "billdiscount") colIndices.billDiscount = idx;
         else if (col === "sub total" || col === "subtotal") colIndices.subTotal = idx;
-        else if (col === "payment cash") colIndices.paymentCash = idx;
+        else if (col === "payment cash" || col === "received cash") colIndices.paymentCash = idx;
+        else if (col === "return amount") colIndices.returnAmount = idx;
         else if (col === "payment pos") colIndices.paymentPos = idx;
         else if (col === "payment mfs") colIndices.paymentMfs = idx;
         else if (col === "paid by refund credit") colIndices.refundCredit = idx;
@@ -394,7 +453,7 @@ function executeComparison() {
       lineDiscountNum: lineDiscountNum,
       lineBillDiscountNum: lineBillDiscountNum,
       lineSubTotalNum: lineSubTotalNum,
-      paymentCashNum: parseMoney(colIndices.paymentCash),
+      paymentCashNum: Math.max(0, parseMoney(colIndices.paymentCash) - parseMoney(colIndices.returnAmount)),
       paymentPosNum: parseMoney(colIndices.paymentPos),
       paymentMfsNum: parseMoney(colIndices.paymentMfs),
       refundCreditNum: parseMoney(colIndices.refundCredit),
@@ -523,13 +582,22 @@ function executeComparison() {
   const cashResult = runBucketComparison(cashXl, cashDoc);
   const allRows = [...cardResult.rows, ...cashResult.rows];
 
-  // Build Exchange screen data (POS Exchange invoices + EBS Exchange Doc rows)
+  // Build Exchange screen data (POS Exchange invoices + EBS Exchange Doc rows with Blue↔Yellow pairId)
   const posExchange = excelItems.filter((e) => e.isExchangeInvoice);
-  const ebsExchange = (rawExchangeDocData.rows || []).map((r) => ({
-    ...r,
-    dateMatched: ebsSaleDates.has(normalizeDate(r.saleDate)),
-    inPdf: pdfBillNos.has((r.billNo || "").trim().toUpperCase()),
-  }));
+  let activeExchPairId = 0;
+  let lastTypeWasYellow = false;
+  const ebsExchange = (rawExchangeDocData.rows || []).map((r) => {
+    if (r.type === "BLUE" || (r.type === "YELLOW" && lastTypeWasYellow)) {
+      activeExchPairId += 1;
+    }
+    lastTypeWasYellow = r.type === "YELLOW";
+    return {
+      ...r,
+      pairId: activeExchPairId,
+      dateMatched: ebsSaleDates.has(normalizeDate(r.saleDate)),
+      inPdf: pdfBillNos.has((r.billNo || "").trim().toUpperCase()),
+    };
+  });
 
   const sumDocBucket = (items) => {
     let total = 0;
@@ -549,12 +617,21 @@ function executeComparison() {
     cashRows: cashResult.rows,
     posExchange,
     ebsExchange,
+    posExchangePdf: posExchangePdfItems,
     excelItems,
+    ebsSaleDates,
   });
 
   const posPositiveTotal = excelItems.reduce((acc, e) => acc + (!e.isExchanged ? (Number(e.unitPrice) || 0) : 0), 0);
   const posReturnTotal = excelItems.reduce((acc, e) => acc + (e.isExchanged ? (Number(e.unitPrice) || 0) : 0), 0);
   const posNetTotal = posPositiveTotal + posReturnTotal;
+  const posCashNetTotal = excelItems.reduce((acc, e) => acc + (e.paymentMode === "CASH" ? (Number(e.unitPrice) || 0) : 0), 0);
+  const posCardNetTotal = excelItems.reduce((acc, e) => acc + (e.paymentMode === "CARD" ? (Number(e.unitPrice) || 0) : 0), 0);
+  const pdfRowsGross = sumDocBucket(docItems);
+  const pdfFooter = docItems.footerTotals || {};
+  const ebsPdfGross = typeof pdfFooter.grossAmount === "number" ? pdfFooter.grossAmount : pdfRowsGross;
+  const ebsPdfCash = typeof pdfFooter.totalCash === "number" ? pdfFooter.totalCash : sumDocBucket(docItems.filter((d) => getEbsMode(d.paymentType) === "CASH"));
+  const ebsPdfCard = typeof pdfFooter.totalCard === "number" ? pdfFooter.totalCard : sumDocBucket(docItems.filter((d) => getEbsMode(d.paymentType) === "CARD"));
 
   viewState = {
     CARD: cardResult.rows,
@@ -562,11 +639,17 @@ function executeComparison() {
     ALL: allRows,
     posExchange: posExchange,
     ebsExchange: ebsExchange,
+    posExchangePdf: posExchangePdfItems || [],
     suggestions: suggestions,
     posTotals: {
       positive: Math.round(posPositiveTotal * 100) / 100,
       returns: Math.round(posReturnTotal * 100) / 100,
       net: Math.round(posNetTotal * 100) / 100,
+      cashNet: Math.round(posCashNetTotal * 100) / 100,
+      cardNet: Math.round(posCardNetTotal * 100) / 100,
+      ebsPdfGross: Math.round(ebsPdfGross * 100) / 100,
+      ebsPdfCash: Math.round(ebsPdfCash * 100) / 100,
+      ebsPdfCard: Math.round(ebsPdfCard * 100) / 100,
       ebsMerged: Math.round((totalDocCash + totalDocCard) * 100) / 100,
     },
     stats: {
@@ -598,7 +681,7 @@ function executeComparison() {
           const val = Number(r.unitPrice) || 0;
           return acc + (r.type === "YELLOW" ? val : -val);
         }, 0),
-        totalRows: posExchange.length + ebsExchange.length,
+        totalRows: posExchange.length + ebsExchange.length + (posExchangePdfItems || []).length,
       },
       ALL: {
         matched: cardResult.matchedCount + cashResult.matchedCount,
@@ -853,18 +936,48 @@ function switchView(view) {
 }
 
 // Build actionable Easy POS fix suggestions (since EBS cannot be modified)
-function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, excelItems }) {
+function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, posExchangePdf, excelItems, ebsSaleDates }) {
   const suggestions = [];
+  const pdfExchRows = posExchangePdf || [];
 
   // Map barcode -> list of all POS Excel invoices carrying that positive item
   const invoicesByBarcode = new Map();
+  const excelInvoiceSet = new Set();
   for (const e of excelItems) {
+    if (e.invoiceNo) excelInvoiceSet.add(e.invoiceNo.trim().toUpperCase());
     if (e.isExchanged) continue;
     const bc = (e.barcode || "").trim().toUpperCase();
     if (!bc) continue;
     if (!invoicesByBarcode.has(bc)) invoicesByBarcode.set(bc, []);
     if (e.invoiceNo && !invoicesByBarcode.get(bc).includes(e.invoiceNo)) {
       invoicesByBarcode.get(bc).push(e.invoiceNo);
+    }
+  }
+
+  // Group POS Exchange PDF rows by pairSl (RETURN/REFUND <-> NEW) and index by NEW invoiceNo
+  const posPdfByPairSl = new Map();
+  for (const row of pdfExchRows) {
+    const key = row.pairSl || row.sl || "";
+    if (!posPdfByPairSl.has(key)) posPdfByPairSl.set(key, { returns: [], news: [] });
+    const grp = posPdfByPairSl.get(key);
+    if (row.isReturn) grp.returns.push(row);
+    else grp.news.push(row);
+  }
+  const posPdfNewByInv = new Map();
+  for (const grp of posPdfByPairSl.values()) {
+    for (const nr of grp.news) {
+      const k = (nr.billNo || "").trim().toUpperCase();
+      if (!k) continue;
+      if (!posPdfNewByInv.has(k)) posPdfNewByInv.set(k, []);
+      posPdfNewByInv.get(k).push({ newRow: nr, returnRows: grp.returns });
+    }
+  }
+
+  // Group EBS Exchange Doc rows by pairId (BLUE <-> YELLOW)
+  const ebsYellowByPairId = new Map();
+  for (const er of ebsExchange || []) {
+    if (er.type === "YELLOW" && er.pairId) {
+      ebsYellowByPairId.set(er.pairId, er);
     }
   }
 
@@ -887,6 +1000,9 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
     return Boolean(eMod && dMod && (eMod === dMod || eMod.includes(dMod) || dMod.includes(eMod)));
   };
 
+  const formatBnDetail = (issue, change, reason) =>
+    `• সমস্যা: ${issue}\n• কী পরিবর্তন করবেন: ${change}\n• কেন করবেন: ${reason}`;
+
   // 1. Detect cross-bucket Payment Mode mismatches (POS Cash vs EBS Card, or POS Card vs EBS Cash)
   const pairPaymentMismatch = (xlArr, xlUsedArr, xlMode, docArr, docUsedArr, docMode) => {
     for (let xi = 0; xi < xlArr.length; xi++) {
@@ -903,12 +1019,16 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
           const cardDelta = docMode === "Card" ? amt : -amt;
           suggestions.push({
             severity: "warn",
-            badge: "Payment Mode Fix",
+            badge: "পেমেন্ট মোড পরিবর্তন",
             actionKind: "PAYMODE",
             scopeLabel: `${xlMode} → ${docMode}`,
             screens: ["CARD", "CASH", "ALL"],
-            title: `Edit Invoice ${xl.excelInvoiceNo} in Easy POS: Change ${xlMode} → ${docMode}`,
-            detail: `POS recorded "${xl.productName}" (${xl.barcode || xl.model}) as ${xlMode}, while EBS bill ${doc.pdfBillNo} recorded it as ${doc.docPaymentType || docMode}. Update payment type in Easy POS to match EBS.`,
+            title: `ইনভয়েস ${xl.excelInvoiceNo} এডিট করুন: পেমেন্ট ${xlMode} → ${docMode} করুন`,
+            detail: formatBnDetail(
+              `Easy POS-এ "${xl.productName}" (${xl.barcode || xl.model}, ${amt.toFixed(2)} টাকা) ${xlMode}-এ এন্ট্রি হয়েছে, কিন্তু EBS বিল ${doc.pdfBillNo}-এ এটি ${doc.docPaymentType || docMode}-এ আছে।`,
+              `Easy POS-এ ${xl.excelInvoiceNo} ইনভয়েস এডিট করে পেমেন্ট মোড ${xlMode} থেকে ${docMode} করুন।`,
+              `Cash (${cashDelta >= 0 ? "+" : ""}${cashDelta.toFixed(2)}) ও Card (${cardDelta >= 0 ? "+" : ""}${cardDelta.toFixed(2)}) ব্যালেন্স EBS-এর সাথে মিলানোর জন্য (মোট সেলে পরিবর্তন হবে না)।`
+            ),
             invoice: xl.excelInvoiceNo,
             ebsRef: doc.pdfBillNo,
             amount: xl.unitPrice,
@@ -951,9 +1071,15 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
       }
 
       const allInvs = invoicesByBarcode.get(xlBar) || [xl.excelInvoiceNo];
-      const invHint = allInvs.length > 1 ? ` All POS invoices with this barcode: ${allInvs.join(", ")}.` : "";
+      const formattedInvs = allInvs.map((inv) => {
+        const pairs = posPdfNewByInv.get(inv.trim().toUpperCase());
+        if (!pairs || !pairs.length) return inv;
+        const retBills = pairs[0].returnRows.map((rr) => rr.billNo).filter(Boolean).join(", ");
+        return retBills ? `${inv} [Exch ← ${retBills}]` : `${inv} [Exchange]`;
+      });
+      const invHint = formattedInvs.length > 1 ? ` এই বারকোডের সব POS ইনভয়েস: ${formattedInvs.join(", ")}।` : "";
       const exchHint = xl.isExchangeInvoice
-        ? ` This item is on exchange invoice ${xl.excelInvoiceNo}; verify whether EBS kept the original bill instead of adding this item.`
+        ? ` এটি এক্সচেঞ্জ ইনভয়েস ${xl.excelInvoiceNo}-এ আছে; EBS-এ পুরোনো বিল রাখা হয়েছে কিনা যাচাই করুন।`
         : "";
       const screens = xl.isExchangeInvoice ? [scope, "EXCHANGE", "ALL"] : [scope, "ALL"];
 
@@ -962,12 +1088,16 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
       const netDelta = -amt;
       suggestions.push({
         severity: "action",
-        badge: "Void / Return in Easy POS",
+        badge: "অতিরিক্ত বিল বাদ / রিটার্ন করুন",
         actionKind: "DELETE",
         scopeLabel: xl.isExchangeInvoice ? `${scope} · Exchange` : scope,
         screens,
-        title: `Edit or Return 1 pc in Easy POS: ${xl.excelInvoiceNo} (${xl.productName})`,
-        detail: `Easy POS has 1 extra "${xl.productName}" (${xl.model || "-"} / ${xl.barcode || "-"}, Price: ${xl.unitPrice}) under ${scope} that is not in EBS.${invHint}${exchHint}`,
+        title: `Easy POS থেকে ১ পিস বাদ/রিটার্ন করুন: ${xl.excelInvoiceNo} (${xl.productName})`,
+        detail: formatBnDetail(
+          `Easy POS-এ ${scope}-এ অতিরিক্ত ১ পিস "${xl.productName}" (${xl.model || "-"} / ${xl.barcode || "-"}, দাম ${xl.unitPrice}) আছে, কিন্তু EBS Daily Sales PDF-এ এটি নেই।${invHint}${exchHint}`,
+          `Easy POS থেকে ${xl.excelInvoiceNo} ইনভয়েস (অথবা ওই বারকোডের যেকোনো অতিরিক্ত ১টি বিল) ভয়েড/ডিলিট বা রিটার্ন করুন।`,
+          `EBS পরিবর্তন করা যায় না এবং EBS-এ এই সেল/এক্সচেঞ্জটি বাদ আছে; তাই Easy POS থেকে এটি না সরালে POS হিসাব ${amt.toFixed(2)} টাকা বেশি দেখাবে।`
+        ),
         invoice: xl.excelInvoiceNo,
         ebsRef: "Not in EBS",
         amount: xl.unitPrice,
@@ -991,12 +1121,16 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
       if (doc.docSl === "EXCH") {
         suggestions.push({
           severity: "warn",
-          badge: "Exchange Sync (Blue Old Bill)",
+          badge: "এক্সচেঞ্জ পুরোনো বিল সিঙ্ক",
           actionKind: "ADD",
           scopeLabel: `${scope} · Exchange`,
           screens: [scope, "EXCHANGE", "ALL"],
-          title: `Add / Sync Old Bill in Easy POS: EBS ${doc.pdfBillNo} (${doc.productName})`,
-          detail: `EBS Exchange Doc shows old bill ${doc.pdfBillNo} (${doc.barcode}, Price: ${doc.docUnitPrice}, ${doc.docPaymentType || scope}) was sold and exchanged on the same date, and is missing from Easy POS. Add/sync this sale (or update the exchange return barcode) in Easy POS.`,
+          title: `Easy POS-এ পুরোনো সেল যোগ/সিঙ্ক করুন: EBS ${doc.pdfBillNo} (${doc.productName})`,
+          detail: formatBnDetail(
+            `EBS Exchange Doc দেখাচ্ছে একই তারিখে পুরোনো বিল ${doc.pdfBillNo} ("${doc.productName}", ${doc.barcode}, দাম ${doc.docUnitPrice}, ${doc.docPaymentType || scope}) সেল হয়ে এক্সচেঞ্জ হয়েছিল, কিন্তু এই প্রথম সেলটি Easy POS-এ নেই।`,
+            `Easy POS-এ EBS ${doc.pdfBillNo}-এর এই ${doc.docUnitPrice} টাকার সেলটি নতুন এন্ট্রি করুন (অথবা এক্সচেঞ্জের রিটার্ন অংশে এই প্রোডাক্ট/দাম ঠিক করুন)।`,
+            `মূল সেলটি না থাকলে এবং POS-এ অন্য প্রোডাক্ট রিটার্ন হলে মোট Cash/Sale ${docNet.toFixed(2)} টাকা কম দেখাবে; তাই EBS এক্সচেঞ্জের সাথে ব্যালেন্স মিলাতে এটি যোগ করতে হবে।`
+          ),
           invoice: "Add / Sync in POS",
           ebsRef: doc.pdfBillNo,
           amount: doc.docUnitPrice,
@@ -1008,12 +1142,16 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
       } else {
         suggestions.push({
           severity: "action",
-          badge: "Add Bill in Easy POS",
+          badge: "মিসিং বিল যোগ করুন",
           actionKind: "ADD",
           scopeLabel: scope,
           screens: [scope, "ALL"],
-          title: `Add Missing Sale in Easy POS: EBS Bill ${doc.pdfBillNo} (${doc.productName})`,
-          detail: `EBS Daily Sales PDF has "${doc.productName}" (${doc.model || "-"} / ${doc.barcode || "-"}, Price: ${doc.docUnitPrice}, Payment: ${doc.docPaymentType || scope}) on bill ${doc.pdfBillNo}, which is missing from Easy POS. Add this 1 pc sale in Easy POS under ${scope}.`,
+          title: `Easy POS-এ মিসিং সেল যোগ করুন: EBS বিল ${doc.pdfBillNo} (${doc.productName})`,
+          detail: formatBnDetail(
+            `EBS Daily Sales PDF-এ বিল ${doc.pdfBillNo}-এ "${doc.productName}" (${doc.model || "-"} / ${doc.barcode || "-"}, দাম ${doc.docUnitPrice}, পেমেন্ট ${doc.docPaymentType || scope}) সেল হয়েছে, কিন্তু Easy POS-এ এন্ট্রি নেই।`,
+            `Easy POS-এ ${scope}-এর অধীনে ১ পিস "${doc.productName}" (${doc.barcode || doc.model}, ${doc.docUnitPrice} টাকা) নতুন বিল হিসেবে এন্ট্রি করুন।`,
+            `EBS-এ এই সেল রেকর্ড থাকায় এবং POS-এ না থাকায় POS-এর মোট সেল ${docNet.toFixed(2)} টাকা কম আছে।`
+          ),
           invoice: "Add in POS",
           ebsRef: doc.pdfBillNo,
           amount: doc.docUnitPrice,
@@ -1036,17 +1174,23 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
       const dDiff = typeof r.discDiff === "number" ? r.discDiff : 0;
       if (Math.abs(pDiff) > 1 || Math.abs(dDiff) > 1) {
         const parts = [];
-        if (Math.abs(pDiff) > 1) parts.push(`Unit Price: POS ${r.unitPrice} vs EBS ${r.docUnitPrice} (${pDiff > 0 ? "+" : ""}${pDiff.toFixed(2)})`);
-        if (Math.abs(dDiff) > 1) parts.push(`Discount: POS ${r.discount} vs EBS ${r.docDiscount} (${dDiff > 0 ? "+" : ""}${dDiff.toFixed(2)})`);
+        if (Math.abs(pDiff) > 1) parts.push(`ইউনিট প্রাইস: POS ${r.unitPrice} vs EBS ${r.docUnitPrice} (${pDiff > 0 ? "+" : ""}${pDiff.toFixed(2)})`);
+        if (Math.abs(dDiff) > 1) parts.push(`ডিসকাউন্ট: POS ${r.discount} vs EBS ${r.docDiscount} (${dDiff > 0 ? "+" : ""}${dDiff.toFixed(2)})`);
         const delta = Math.round((dDiff - pDiff) * 100) / 100;
         suggestions.push({
           severity: "warn",
-          badge: r.isOnlineVat ? "Price / Online VAT Check" : "Price / Discount Fix",
+          badge: r.isOnlineVat ? "দাম / অনলাইন ভ্যাট যাচাই" : "দাম / ডিসকাউন্ট সংশোধন",
           actionKind: "EDIT",
           scopeLabel: scope,
           screens: [scope, "ALL"],
-          title: `Check/Edit Invoice ${r.excelInvoiceNo} in Easy POS (${r.productName})`,
-          detail: `${parts.join(" | ")} against EBS bill ${r.pdfBillNo}.${r.isOnlineVat ? " (Verify if Online-15% VAT accounts for the price difference.)" : " Update Easy POS to match EBS."}`,
+          title: `ইনভয়েস ${r.excelInvoiceNo} চেক/এডিট করুন (${r.productName})`,
+          detail: formatBnDetail(
+            `EBS বিল ${r.pdfBillNo}-এর সাথে দামের গরমিল আছে: ${parts.join(" | ")}।`,
+            r.isOnlineVat
+              ? `অনলাইন ১৫% ভ্যাটের কারণে এই পার্থক্য হয়েছে কিনা যাচাই করে প্রয়োজনে ${r.excelInvoiceNo} এডিট করুন।`
+              : `Easy POS-এ ${r.excelInvoiceNo} ইনভয়েস এডিট করে দাম ও ডিসকাউন্ট EBS বিল ${r.pdfBillNo}-এর সমান করুন।`,
+            `দাম/ডিসকাউন্টের এই পার্থক্যের কারণে POS নেট সেলে ${delta >= 0 ? "+" : ""}${delta.toFixed(2)} টাকা গরমিল হচ্ছে।`
+          ),
           invoice: r.excelInvoiceNo,
           ebsRef: r.pdfBillNo,
           amount: r.unitPrice,
@@ -1061,17 +1205,257 @@ function buildPosSuggestions({ cardRows, cashRows, posExchange, ebsExchange, exc
   checkMatchedDiffs(cardRows, "CARD");
   checkMatchedDiffs(cashRows, "CASH");
 
-  // 5. Check POS Exchange vs EBS Exchange alignment (when POS has returns without matching Blue, or vice versa)
-  const posReturnCount = (posExchange || []).filter((r) => r.isExchanged).length;
-  const ebsBlueSameDate = (ebsExchange || []).filter((r) => r.type === "BLUE" && r.dateMatched).length;
+  // 5. Cross-check POS Return (Qty -1) rows against EBS Exchange Doc Blue rows (including old-date exchanges & POS Exchange PDF)
+  const posReturns = (posExchange || []).filter((r) => r.isExchanged);
+  const ebsBlueAll = (ebsExchange || []).filter((r) => r.type === "BLUE");
+  const posRetUsed = new Array(posReturns.length).fill(false);
+  const ebsBlueUsed = new Array(ebsBlueAll.length).fill(false);
+
+  const findPdfRetForPosReturn = (pr) => {
+    const invKey = (pr.invoiceNo || "").trim().toUpperCase();
+    const pairs = posPdfNewByInv.get(invKey) || [];
+    const prBar = (pr.barcode || "").trim().toUpperCase();
+    for (const pair of pairs) {
+      const exactRet = pair.returnRows.find((rr) => (rr.barcode || "").trim().toUpperCase() === prBar && prBar);
+      if (exactRet) return { newRow: pair.newRow, retRow: exactRet };
+    }
+    for (const pair of pairs) {
+      if (pair.returnRows.length > 0) return { newRow: pair.newRow, retRow: pair.returnRows[0] };
+    }
+    return null;
+  };
+
+  const evaluateOldDateMismatch = (eb, pr, pdfPair) => {
+    if (eb.dateMatched) return { isOldDate: false };
+    const pairedYellow = eb.pairId ? ebsYellowByPairId.get(eb.pairId) : null;
+    const yellowText = pairedYellow
+      ? ` → নতুন বিল ${pairedYellow.billNo} (${pairedYellow.styleNo}, ${Number(pairedYellow.unitPrice || 0).toFixed(2)} টাকা)`
+      : "";
+    if (pdfPair && pdfPair.retRow) {
+      const retBill = pdfPair.retRow.billNo || "";
+      const origDate = pdfPair.retRow.billSaleDate || extractBillDate(retBill);
+      const normOrig = origDate ? normalizeDate(origDate) : "";
+      const normEbs = normalizeDate(eb.saleDate);
+      const inTodayExcel = retBill && excelInvoiceSet.has(retBill.trim().toUpperCase());
+      const dateDiffers = (normOrig && normEbs && normOrig !== normEbs) || (ebsSaleDates && normOrig && ebsSaleDates.has(normOrig) && !eb.dateMatched) || inTodayExcel;
+      return {
+        isOldDate: true,
+        hasPdfProof: true,
+        dateDiffers,
+        retBill,
+        origDate,
+        yellowText,
+        pairedYellow,
+      };
+    }
+    return {
+      isOldDate: true,
+      hasPdfProof: false,
+      dateDiffers: true,
+      retBill: "",
+      origDate: "",
+      yellowText,
+      pairedYellow,
+    };
+  };
+
+  const emitOldDateSuggestion = (pr, eb, delta, scope, oldInfo) => {
+    const ebAbs = Math.abs(Number(eb.unitPrice) || 0);
+    const prAmt = Number(pr.unitPrice) || 0;
+    const absPrAmt = Math.abs(prAmt);
+    const hasAmtDiff = Math.abs(delta) > 1;
+    const amtFixText = hasAmtDiff
+      ? ` সাথে রিটার্ন দাম ${prAmt.toFixed(2)} থেকে ${(-ebAbs).toFixed(2)} করুন (${delta >= 0 ? "+" : ""}${delta.toFixed(2)})।`
+      : "";
+    const oldBillChoiceInstr = `Easy POS-এ ${eb.saleDate} তারিখের আসল পুরোনো বিলটি সিলেক্ট (Choose) করে তার বিপরীতে রিটার্ন/এক্সচেঞ্জ করুন; আর যদি ${eb.saleDate} তারিখের বিল POS-এ খুঁজে না পান, তবে ${eb.saleDate} তারিখে একটি বিল তৈরি (Create) করে সেটি সিলেক্ট করে এক্সচেঞ্জ করুন।${amtFixText}`;
+
+    if (oldInfo.hasPdfProof && oldInfo.dateDiffers) {
+      suggestions.push({
+        severity: "warn",
+        badge: "পুরোনো বিলের তারিখ মিসম্যাচ",
+        actionKind: hasAmtDiff ? "EDIT" : "INFO",
+        scopeLabel: `${scope} · Exchange`,
+        screens: [scope, "EXCHANGE", "ALL"],
+        title: `${pr.invoiceNo}-এ পুরোনো বিল (${eb.saleDate}) সিলেক্ট করুন — এখন ${oldInfo.retBill} রিটার্ন করা হয়েছে`,
+        detail: formatBnDetail(
+          `EBS Exchange Doc অনুযায়ী ${eb.saleDate} তারিখের পুরোনো বিল ${eb.billNo} (${eb.styleNo}, ${ebAbs.toFixed(2)} টাকা) এক্সচেঞ্জ হয়েছে${oldInfo.yellowText}। কিন্তু POS Exchange PDF দেখাচ্ছে ${pr.invoiceNo} ইনভয়েসে আজকের তারিখের বিল ${oldInfo.retBill} (${oldInfo.origDate || "আজ"}, "${pr.productName}", ${pr.barcode}, ${prAmt.toFixed(2)}) রিটার্ন করা হয়েছে।`,
+          `আগের রিটার্ন বাতিল/এডিট করে ${oldBillChoiceInstr}`,
+          hasAmtDiff
+            ? `আজকের অন্য কাস্টমারের বিল রিটার্ন হওয়ায় ইনভয়েস ও ডেট ট্র্যাকিং ভুল হয়েছে এবং রিটার্ন দামে ${delta >= 0 ? "+" : ""}${delta.toFixed(2)} টাকা পার্থক্য রয়েছে।`
+            : `পুরোনো প্রোডাক্ট আজকের তারিখের অন্য কাস্টমারের বিলের নামে রিটার্ন করলে বিলের ইতিহাস ও এক্সচেঞ্জ ডেট ভুল দেখায় (রিটার্ন ও নতুন বিলের পার্থক্য ${absPrAmt.toFixed(2)} vs ${ebAbs.toFixed(2)} সমান থাকায় চূড়ান্ত ক্যাশ পরিবর্তন 0.00 থাকবে)।`
+        ),
+        invoice: pr.invoiceNo,
+        ebsRef: `${eb.billNo} (${eb.saleDate})`,
+        amount: prAmt,
+        cashDelta: scope === "CASH" && hasAmtDiff ? delta : 0,
+        cardDelta: scope === "CARD" && hasAmtDiff ? delta : 0,
+        netDelta: hasAmtDiff ? delta : 0,
+        changeLabel: hasAmtDiff ? `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} (${scope})` : "0.00 (শুধু তারিখ রেফারেন্স)",
+      });
+    } else if (!oldInfo.hasPdfProof) {
+      suggestions.push({
+        severity: "warn",
+        badge: "পুরোনো তারিখের এক্সচেঞ্জ যাচাই",
+        actionKind: hasAmtDiff ? "EDIT" : "INFO",
+        scopeLabel: `${scope} · Exchange`,
+        screens: [scope, "EXCHANGE", "ALL"],
+        title: `${pr.invoiceNo} যাচাই করুন: EBS বিল ${eb.billNo} (${eb.saleDate} তারিখের সেল)`,
+        detail: formatBnDetail(
+          `EBS Exchange Doc অনুযায়ী ${eb.billNo} (${eb.styleNo}, ${ebAbs.toFixed(2)} টাকা) মূলত ${eb.saleDate} তারিখে সেল হয়েছিল${oldInfo.yellowText}, কিন্তু Easy POS-এ ${pr.invoiceNo}-এ আজ ${pr.barcode} (${prAmt.toFixed(2)}) রিটার্ন হয়েছে।`,
+          `Card 4-এ POS Exchange PDF আপলোড করে চেক করুন POS কোন তারিখের বিল রিটার্ন করেছে। যদি ভুল করে আজকের বিল রিটার্ন হয়ে থাকে, তবে ${oldBillChoiceInstr}`,
+          hasAmtDiff
+            ? `পুরোনো বিলের বদলে ভুল বিল/দাম (${delta >= 0 ? "+" : ""}${delta.toFixed(2)}) রিটার্ন হলে ক্যাশ ও তারিখ দুটোই গরমিল হবে।`
+            : `পুরোনো সেলটি সঠিকভাবে ${eb.saleDate} তারিখের বিলের বিপরীতে এক্সচেঞ্জ হয়েছে কিনা নিশ্চিত করার জন্য (অ্যামাউন্ট ঠিক থাকায় ক্যাশ পরিবর্তন 0.00)।`
+        ),
+        invoice: pr.invoiceNo,
+        ebsRef: `${eb.billNo} (${eb.saleDate})`,
+        amount: prAmt,
+        cashDelta: scope === "CASH" && hasAmtDiff ? delta : 0,
+        cardDelta: scope === "CARD" && hasAmtDiff ? delta : 0,
+        netDelta: hasAmtDiff ? delta : 0,
+        changeLabel: hasAmtDiff ? `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} (${scope})` : "0.00 (তারিখ যাচাই)",
+      });
+    }
+  };
+
+  // Match POS returns to EBS Blue rows by barcode first
+  for (let pi = 0; pi < posReturns.length; pi++) {
+    const pBar = (posReturns[pi].barcode || "").trim().toUpperCase();
+    for (let bi = 0; bi < ebsBlueAll.length; bi++) {
+      if (!ebsBlueUsed[bi] && (ebsBlueAll[bi].styleNo || "").trim().toUpperCase() === pBar && pBar) {
+        posRetUsed[pi] = true;
+        ebsBlueUsed[bi] = true;
+        const pr = posReturns[pi];
+        const eb = ebsBlueAll[bi];
+        const prAmt = Number(pr.unitPrice) || 0;
+        const ebAmt = -(Math.abs(Number(eb.unitPrice) || 0));
+        const delta = Math.round((ebAmt - prAmt) * 100) / 100;
+        const scope = pr.paymentMode || "CASH";
+        if (!eb.dateMatched) {
+          const pdfPair = findPdfRetForPosReturn(pr);
+          const oldInfo = evaluateOldDateMismatch(eb, pr, pdfPair);
+          emitOldDateSuggestion(pr, eb, delta, scope, oldInfo);
+        } else if (Math.abs(delta) > 5) {
+          suggestions.push({
+            severity: "warn",
+            badge: "রিটার্ন দাম সংশোধন",
+            actionKind: "EDIT",
+            scopeLabel: `${scope} · Exchange`,
+            screens: [scope, "EXCHANGE", "ALL"],
+            title: `ইনভয়েস ${pr.invoiceNo}-এ রিটার্নের দাম ঠিক করুন: ${prAmt.toFixed(2)} → ${ebAmt.toFixed(2)}`,
+            detail: formatBnDetail(
+              `POS-এ "${pr.productName}" (${pr.barcode}) রিটার্ন হয়েছে ${prAmt.toFixed(2)} টাকায়, কিন্তু EBS ${eb.billNo}-এ এটি ${ebAmt.toFixed(2)} টাকা।`,
+              `Easy POS-এ ${pr.invoiceNo} ইনভয়েসের রিটার্ন মূল্য পরিবর্তন করে ${ebAmt.toFixed(2)} টাকা করুন।`,
+              `দামের এই পার্থক্যের জন্য POS ও EBS-এর মধ্যে ${delta >= 0 ? "+" : ""}${delta.toFixed(2)} টাকার ক্যাশ গরমিল হচ্ছে।`
+            ),
+            invoice: pr.invoiceNo,
+            ebsRef: eb.billNo,
+            amount: prAmt,
+            cashDelta: scope === "CASH" ? delta : 0,
+            cardDelta: scope === "CARD" ? delta : 0,
+            netDelta: delta,
+            changeLabel: `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} (${scope})`,
+          });
+        }
+        break;
+      }
+    }
+  }
+
+  // Pair remaining unmatched POS returns with remaining EBS Blue rows (same-date first, then old-date)
+  const unmatchedPosRetIdx = posReturns.map((_, i) => i).filter((i) => !posRetUsed[i]);
+  const unmatchedBlueSameIdx = ebsBlueAll.map((_, i) => i).filter((i) => !ebsBlueUsed[i] && ebsBlueAll[i].dateMatched);
+  const unmatchedBlueOldIdx = ebsBlueAll.map((_, i) => i).filter((i) => !ebsBlueUsed[i] && !ebsBlueAll[i].dateMatched);
+  const prioritizedBlueIdx = [...unmatchedBlueSameIdx, ...unmatchedBlueOldIdx];
+
+  for (let ui = 0; ui < Math.min(unmatchedPosRetIdx.length, prioritizedBlueIdx.length); ui++) {
+    const pi = unmatchedPosRetIdx[ui];
+    const bi = prioritizedBlueIdx[ui];
+    posRetUsed[pi] = true;
+    ebsBlueUsed[bi] = true;
+    const pr = posReturns[pi];
+    const eb = ebsBlueAll[bi];
+    const prAmt = Number(pr.unitPrice) || 0; // negative, e.g. -1354.55
+    const ebAmt = -(Math.abs(Number(eb.unitPrice) || 0)); // e.g. -1500
+    const delta = Math.round((ebAmt - prAmt) * 100) / 100; // e.g. -1500 - (-1354.55) = -145.45
+    const scope = pr.paymentMode || "CASH";
+    const pdfPair = findPdfRetForPosReturn(pr);
+    const pdfRetHint = pdfPair && pdfPair.retRow ? ` (POS বিল ${pdfPair.retRow.billNo} রিটার্ন করেছে)` : "";
+    if (!eb.dateMatched) {
+      const oldInfo = evaluateOldDateMismatch(eb, pr, pdfPair);
+      emitOldDateSuggestion(pr, eb, delta, scope, oldInfo);
+    } else if (Math.abs(delta) > 1) {
+      suggestions.push({
+        severity: "warn",
+        badge: "রিটার্ন বারকোড / দাম সংশোধন",
+        actionKind: "EDIT",
+        scopeLabel: `${scope} · Exchange`,
+        screens: [scope, "EXCHANGE", "ALL"],
+        title: `ইনভয়েস ${pr.invoiceNo}-এ রিটার্ন সংশোধন করুন: ${pr.barcode} (${prAmt.toFixed(2)}) → ${eb.styleNo} (${ebAmt.toFixed(2)})`,
+        detail: formatBnDetail(
+          `Easy POS-এ "${pr.productName}" (${pr.barcode}, ${prAmt.toFixed(2)} টাকা)${pdfRetHint} রিটার্ন করা হয়েছে, কিন্তু EBS Exchange Doc (${eb.billNo}) অনুযায়ী আসল রিটার্ন হওয়া আইটেম হলো "${eb.goodsName}" (${eb.styleNo}, ${ebAmt.toFixed(2)} টাকা)।`,
+          `Easy POS-এ ${pr.invoiceNo} ইনভয়েসের রিটার্ন আইটেমটি ${pr.barcode}-এর বদলে ${eb.styleNo} (${ebAmt.toFixed(2)} টাকা) দিয়ে আপডেট করুন।`,
+          `ভুল বারকোড ও কম দামে রিটার্ন দেওয়ায় POS এবং EBS-এর মধ্যে ${delta >= 0 ? "+" : ""}${delta.toFixed(2)} টাকার গরমিল তৈরি হয়েছে।`
+        ),
+        invoice: pr.invoiceNo,
+        ebsRef: eb.billNo,
+        amount: prAmt,
+        cashDelta: scope === "CASH" ? delta : 0,
+        cardDelta: scope === "CARD" ? delta : 0,
+        netDelta: delta,
+        changeLabel: `${delta >= 0 ? "+" : ""}${delta.toFixed(2)} (${scope})`,
+      });
+    }
+  }
+
+  // Flag any leftover old-date EBS Blue rows that have NO return at all in Easy POS
+  for (let bi = 0; bi < ebsBlueAll.length; bi++) {
+    if (ebsBlueUsed[bi] || ebsBlueAll[bi].dateMatched) continue;
+    const eb = ebsBlueAll[bi];
+    const ebAbs = Math.abs(Number(eb.unitPrice) || 0);
+    const pairedYellow = eb.pairId ? ebsYellowByPairId.get(eb.pairId) : null;
+    const scope = (!eb.paymentType || /BDT|CASH/i.test(eb.paymentType)) ? "CASH" : "CARD";
+    const needsNetDeduct = pairedYellow && !pairedYellow.inPdf;
+    const netDelta = needsNetDeduct ? -ebAbs : 0;
+    suggestions.push({
+      severity: "warn",
+      badge: "পুরোনো বিলের রিটার্ন নেই",
+      actionKind: needsNetDeduct ? "EDIT" : "INFO",
+      scopeLabel: `${scope} · Exchange`,
+      screens: [scope, "EXCHANGE", "ALL"],
+      title: `Easy POS-এ ${eb.saleDate} তারিখের বিল ${eb.billNo}-এর এক্সচেঞ্জ রিটার্ন নেই`,
+      detail: formatBnDetail(
+        `EBS Exchange Doc অনুযায়ী ${eb.saleDate} তারিখের পুরোনো বিল ${eb.billNo} (${eb.styleNo}, ${ebAbs.toFixed(2)} টাকা)${pairedYellow ? ` → ${pairedYellow.billNo} (${pairedYellow.styleNo}, ${pairedYellow.inPdf ? "PDF-এ আছে" : "PDF-এ বাদ"})` : ""} এক্সচেঞ্জ হয়েছে, কিন্তু Easy POS-এ কোনো রিটার্ন (Qty -1) নেই।`,
+        `Easy POS-এ ${eb.saleDate} তারিখের আসল বিলটি সিলেক্ট (Choose) করে এক্সচেঞ্জ রিটার্ন এন্ট্রি করুন; পুরোনো তারিখের বিলটি POS-এ না থাকলে ${eb.saleDate} তারিখে একটি বিল তৈরি (Create) করে তার বিপরীতে রিটার্ন (Qty -1) দিন।`,
+        needsNetDeduct
+          ? `EBS শুধু পার্থক্যের টাকা নিয়েছে, কিন্তু POS-এ রিটার্ন না থাকায় ${ebAbs.toFixed(2)} টাকা বেশি দেখাচ্ছে।`
+          : `পুরোনো দিনের এক্সচেঞ্জ রিটার্ন ও স্টক হিসাব ঠিক রাখার জন্য এটি প্রয়োজন।`
+      ),
+      invoice: "Missing Return in POS",
+      ebsRef: `${eb.billNo} (${eb.saleDate})`,
+      amount: ebAbs,
+      cashDelta: scope === "CASH" ? netDelta : 0,
+      cardDelta: scope === "CARD" ? netDelta : 0,
+      netDelta,
+      changeLabel: needsNetDeduct ? `${netDelta.toFixed(2)} (${scope})` : "0.00 (এক্সচেঞ্জ যাচাই)",
+    });
+  }
+
+  // 6. Check POS Exchange vs EBS Exchange alignment (when POS has returns without Exchange Doc uploaded)
+  const posReturnCount = posReturns.length;
+  const ebsBlueSameDate = ebsBlueAll.filter((r) => r.dateMatched).length;
   if (posReturnCount > 0 && ebsBlueSameDate === 0 && (ebsExchange || []).length === 0) {
     suggestions.push({
       severity: "info",
-      badge: "Upload Exchange Doc",
+      badge: "Exchange Doc আপলোড করুন",
       scopeLabel: "EXCHANGE",
       screens: ["EXCHANGE", "ALL"],
-      title: `POS has ${posReturnCount} Return (Qty -1) row(s), but no EBS Exchange Doc uploaded`,
-      detail: `Upload the EBS Exchange Doc (.docx) in Card 3 to verify old deleted EBS bills against Easy POS returns.`,
+      title: `POS-এ ${posReturnCount}টি রিটার্ন (Qty -1) আছে, কিন্তু EBS Exchange Doc আপলোড করা হয়নি`,
+      detail: formatBnDetail(
+        `Easy POS-এ এক্সচেঞ্জ রিটার্ন থাকলেও Card 3-এ EBS Exchange Doc (.docx) দেওয়া হয়নি।`,
+        `Card 3 থেকে EBS Exchange Doc (.docx) আপলোড করে পুনরায় Compare করুন।`,
+        `EBS-এ এক্সচেঞ্জ হওয়া পুরোনো/ডিলিটেড বিলগুলো POS-এর সাথে সঠিক পরামর্শ দিয়ে মিলানোর জন্য।`
+      ),
       invoice: `${posReturnCount} Return(s)`,
       ebsRef: "No Docx",
       amount: "-",
@@ -1149,9 +1533,10 @@ function renderSuggestions() {
   }
 
   if (suggestionsFinalBanner) {
-    const pt = viewState.posTotals || { positive: 0, returns: 0, net: 0, ebsMerged: 0 };
-    const afterPos = Math.round((pt.positive + totalNetDelta) * 100) / 100;
+    const pt = viewState.posTotals || { positive: 0, returns: 0, net: 0, cashNet: 0, cardNet: 0, ebsPdfGross: 0, ebsPdfCash: 0, ebsPdfCard: 0 };
     const afterNet = Math.round((pt.net + totalNetDelta) * 100) / 100;
+    const realGapTotal = Math.round((pt.ebsPdfGross - pt.net) * 100) / 100;
+    const realGapCash = Math.round((pt.ebsPdfCash - pt.cashNet) * 100) / 100;
     const fmt = (n) => Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const roundedNet = Math.round(totalNetDelta * 100) / 100;
     const dirWord = roundedNet > 0 ? "INCREASES" : roundedNet < 0 ? "DECREASES" : "STAYS UNCHANGED";
@@ -1161,21 +1546,23 @@ function renderSuggestions() {
     suggestionsFinalBanner.innerHTML = `
       <span>
         After all edits (Delete ${formatDeltaValue(totalDeleteDelta)} · Add ${formatDeltaValue(totalAddDelta)} · Edit ${formatDeltaValue(totalEditDelta)}):
-        Easy POS Total Sale <strong class="${dirClass}">${dirWord} by ${formatDeltaValue(roundedNet)}</strong>
+        Easy POS Net Sale <strong class="${dirClass}">${dirWord} by ${formatDeltaValue(roundedNet)}</strong>
+        (${fmt(pt.net)} → <strong style="color:#f8fafc;">${fmt(afterNet)}</strong>)
       </span>
-      <span style="font-family: monospace; font-size: 0.85rem; color: #94a3b8;">
-        POS Sales: ${fmt(pt.positive)} → <strong style="color:#f8fafc;">${fmt(afterPos)}</strong>
-        ${pt.returns !== 0 ? ` | Net (after returns): ${fmt(pt.net)} → <strong style="color:#f8fafc;">${fmt(afterNet)}</strong>` : ""}
+      <span style="font-family: monospace; font-size: 0.84rem; color: #94a3b8;">
+        EBS PDF Total: <strong style="color:#f8fafc;">${fmt(pt.ebsPdfGross)}</strong> |
+        Real Gap (EBS - POS Net): <strong class="${realGapTotal < 0 ? "neg" : "pos"}">${formatDeltaValue(realGapTotal)}</strong>
+        (Cash: <strong class="${realGapCash < 0 ? "neg" : "pos"}">${formatDeltaValue(realGapCash)}</strong>)
       </span>
     `;
   }
 
   if (suggestionsCountBadge) {
-    suggestionsCountBadge.textContent = `${visible.length} action${visible.length === 1 ? "" : "s"}`;
+    suggestionsCountBadge.textContent = `${visible.length}টি পরামর্শ`;
   }
   if (suggestionsSummary) {
     suggestionsSummary.textContent =
-      "Complete list of Easy POS edits across Card, Cash, and Exchange (independent of tab selection).";
+      "Card, Cash এবং Exchange-এর সব Easy POS সংশোধনের তালিকা (সমস্যা, কী পরিবর্তন করবেন ও কেন করবেন)।";
   }
 
   if (visible.length === 0) {
@@ -1184,10 +1571,12 @@ function renderSuggestions() {
     okCard.innerHTML = `
       <div class="suggestion-main">
         <div class="suggestion-title-row">
-          <span class="suggestion-badge">Matched</span>
-          <span class="suggestion-title">All Clear — No changes needed in Easy POS</span>
+          <span class="suggestion-badge">সব মিলে গেছে</span>
+          <span class="suggestion-title">All Clear — Easy POS-এ কোনো পরিবর্তনের প্রয়োজন নেই</span>
         </div>
-        <div class="suggestion-detail">Every Card, Cash, and Exchange item reconciles cleanly with EBS.</div>
+        <div class="suggestion-detail">• সমস্যা: কোনো গরমিল পাওয়া যায়নি।
+• কী পরিবর্তন করবেন: কোনো এডিট বা রিটার্ন করতে হবে না।
+• কেন করবেন: Card, Cash এবং Exchange-এর সব হিসাব EBS-এর সাথে সম্পূর্ণ মিলে গেছে।</div>
       </div>
     `;
     suggestionsList.appendChild(okCard);
@@ -1224,8 +1613,9 @@ function renderSuggestions() {
 function renderExchangeView() {
   const posRows = viewState.posExchange || [];
   const ebsRows = viewState.ebsExchange || [];
+  const posPdfRows = viewState.posExchangePdf || [];
   if (exchangeCountBadge) {
-    exchangeCountBadge.textContent = `${posRows.length} POS / ${ebsRows.length} EBS rows`;
+    exchangeCountBadge.textContent = `${posRows.length} POS / ${ebsRows.length} EBS / ${posPdfRows.length} Exch PDF`;
   }
 
   if (posExchangeBody) {
@@ -1298,17 +1688,81 @@ function renderExchangeView() {
       `;
     }
   }
+
+  if (posExchPdfBody) {
+    posExchPdfBody.innerHTML = "";
+    let pdfRetSum = 0;
+    let pdfNewSum = 0;
+    let pdfEstExclNet = 0;
+    if (posPdfRows.length === 0) {
+      const emptyTr = document.createElement("tr");
+      emptyTr.innerHTML = `<td colspan="10" style="text-align:center; color: var(--text-secondary); padding: 18px;">No POS Exchange Report PDF uploaded (optional — upload Card 4 to inspect RETURN ↔ NEW bill pairs).</td>`;
+      posExchPdfBody.appendChild(emptyTr);
+    } else {
+      posPdfRows.forEach((r) => {
+        const tot = Number(r.totalInclVat) || 0;
+        const est = Number(r.estExclVat) || 0;
+        if (r.isReturn) {
+          pdfRetSum += tot;
+          pdfEstExclNet -= est;
+        } else {
+          pdfNewSum += tot;
+          pdfEstExclNet += est;
+        }
+        const tr = document.createElement("tr");
+        tr.className = r.isReturn ? "row-pdf-plugged" : "row-matched";
+        tr.innerHTML = `
+          <td style="color: var(--text-secondary);">${escapeHtml(r.sl)}</td>
+          <td><code>${escapeHtml(r.exDate)}</code></td>
+          <td><span class="status-tag ${r.isReturn ? "pdf-plugged" : "matched"}">${escapeHtml(r.type)}</span></td>
+          <td><code>${escapeHtml(r.billNo)}</code></td>
+          <td><code>${escapeHtml(r.billSaleDate || "-")}</code></td>
+          <td style="font-weight: 600;">${escapeHtml(r.productName)} (Qty: ${r.qty})</td>
+          <td><code>${escapeHtml(r.barcode)}</code></td>
+          <td>${(Number(r.discount) || 0).toFixed(2)}</td>
+          <td style="font-weight: 600;">${r.isReturn ? "-" : ""}${tot.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+          <td>${r.isReturn ? "-" : ""}${est.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        `;
+        posExchPdfBody.appendChild(tr);
+      });
+    }
+    if (posExchPdfFoot) {
+      const netInclVat = pdfNewSum - pdfRetSum;
+      posExchPdfFoot.innerHTML = posPdfRows.length
+        ? `
+          <tr>
+            <td colspan="8" class="total-label">POS EXCHANGE PDF NET (New ${pdfNewSum.toLocaleString()} - Return ${pdfRetSum.toLocaleString()})</td>
+            <td class="sum-value">${netInclVat >= 0 ? "+" : ""}${netInclVat.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+            <td class="sum-diff">${pdfEstExclNet >= 0 ? "+" : ""}${pdfEstExclNet.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+          </tr>
+        `
+        : "";
+    }
+  }
 }
 
-// Helper to normalize DD/MM/YYYY dates for comparison
+// Helper to normalize DD/MM/YYYY or YYYY-MM-DD dates for comparison
 function normalizeDate(str) {
   const s = String(str || "").trim();
-  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-  if (!m) return s.toUpperCase();
-  const d = m[1].padStart(2, "0");
-  const mo = m[2].padStart(2, "0");
-  const y = m[3].length === 2 ? "20" + m[3] : m[3];
-  return `${d}/${mo}/${y}`;
+  let m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) {
+    const d = m[1].padStart(2, "0");
+    const mo = m[2].padStart(2, "0");
+    const y = m[3].length === 2 ? "20" + m[3] : m[3];
+    return `${d}/${mo}/${y}`;
+  }
+  m = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (m) {
+    return `${m[3].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[1]}`;
+  }
+  return s.toUpperCase();
+}
+
+// Extract sale date (DD/MM/YYYY) encoded inside Easy POS bill numbers like ED-25-20261213-00018
+function extractBillDate(billNo) {
+  const m = String(billNo || "").match(/(?:^|[-/])(20\d{2})(\d{2})(\d{2})(?:[-/]|$)/);
+  if (!m) return "";
+  return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
 // Helper to detect blue text color hex (e.g. "0000FF")
@@ -1672,14 +2126,12 @@ function normalizeCode(str) {
     .toUpperCase();
 }
 
-// PDF parser for Daily Sales Information PDF
-async function parseSalesPdf(pdfDoc) {
-  const items = [];
-
+// Shared helper to extract visual rows sorted top-to-bottom and left-to-right from any PDF
+async function extractPdfVisualRows(pdfDoc) {
+  const pages = [];
   for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
     const page = await pdfDoc.getPage(pageNum);
     const textContent = await page.getTextContent();
-
     const rawItems = textContent.items
       .filter((it) => it.str && it.str.trim() !== "")
       .map((it) => ({
@@ -1688,10 +2140,8 @@ async function parseSalesPdf(pdfDoc) {
         str: it.str.trim(),
       }));
 
-    // Sort top-to-bottom (Y descending)
     rawItems.sort((a, b) => b.y - a.y);
 
-    // Cluster items into visual rows (3.5pt Y tolerance handles minor baseline offsets across columns)
     const rows = [];
     for (const it of rawItems) {
       let targetRow = null;
@@ -1711,6 +2161,18 @@ async function parseSalesPdf(pdfDoc) {
     for (const row of rows) {
       row.cells.sort((a, b) => a.x - b.x);
     }
+    pages.push({ pageNum, rows });
+  }
+  return pages;
+}
+
+// PDF parser for Daily Sales Information PDF
+async function parseSalesPdf(pdfDoc) {
+  const items = [];
+  const footerTotals = { grossAmount: null, totalCash: null, totalCard: null };
+  const pages = await extractPdfVisualRows(pdfDoc);
+
+  for (const { rows } of pages) {
 
     // Default column X boundaries (calibrated to Daily Sales Information PDF layout)
     let colX = {
@@ -1766,6 +2228,17 @@ async function parseSalesPdf(pdfDoc) {
       const rowText = row.cells.map((c) => c.str).join(" ").trim();
       const lowerText = rowText.toLowerCase();
 
+      // Capture footer totals before skipping summary lines
+      if (lowerText.startsWith("sub total") || lowerText.startsWith("total ")) {
+        const grossMatch = rowText.match(/Gross\s*Amount\s*=\s*([\d,]+(?:\.\d+)?)/i);
+        if (grossMatch) footerTotals.grossAmount = parseFloat(grossMatch[1].replace(/,/g, ""));
+        const cashMatch = rowText.match(/Total\s*Cash\s*=\s*([\d,]+(?:\.\d+)?)/i);
+        if (cashMatch) footerTotals.totalCash = parseFloat(cashMatch[1].replace(/,/g, ""));
+        const cardMatch = rowText.match(/Total\s*Card\s*=\s*([\d,]+(?:\.\d+)?)/i);
+        if (cardMatch) footerTotals.totalCard = parseFloat(cardMatch[1].replace(/,/g, ""));
+        continue;
+      }
+
       // Skip headers, page numbers, and summary totals
       if (
         lowerText.includes("daily sales information") ||
@@ -1773,8 +2246,6 @@ async function parseSalesPdf(pdfDoc) {
         lowerText.startsWith("from :") ||
         lowerText.startsWith("to :") ||
         lowerText.startsWith("easy -") ||
-        lowerText.startsWith("sub total") ||
-        lowerText.startsWith("total ") ||
         /^page\s+\d+\s+of\s+\d+$/i.test(rowText)
       ) {
         continue;
@@ -1863,29 +2334,156 @@ async function parseSalesPdf(pdfDoc) {
     delete it._hadSplitGoods;
   }
 
+  items.footerTotals = footerTotals;
   return items;
 }
 
-// Join PDF text cells without inserting spaces around hyphens, slashes, or inner parentheses
-function joinPdfCells(cells) {
-  let out = "";
-  for (let i = 0; i < cells.length; i++) {
-    const cur = cells[i].str;
-    if (i === 0) {
-      out = cur;
-    } else {
-      const prev = cells[i - 1].str;
-      const noSpace =
-        cur === "-" ||
-        prev.endsWith("-") ||
-        cur === "/" ||
-        prev.endsWith("/") ||
-        cur.startsWith(")") ||
-        prev.endsWith("(");
-      out += (noSpace ? "" : " ") + cur;
+// PDF parser for Easy POS Exchange Report Summary PDF
+async function parsePosExchangePdf(pdfDoc) {
+  const items = [];
+  const summary = { fromDate: "", toDate: "", branch: "", totalRefund: 0, totalReturn: 0, totalNew: 0, netAmount: 0 };
+  const pages = await extractPdfVisualRows(pdfDoc);
+
+  // Default column boundaries calibrated from Easy POS Exchange Report Summary layout
+  let colX = {
+    exDate: 45,
+    billNo: 105,
+    type: 205,
+    product: 255,
+    barcode: 410,
+    disc: 492,
+    total: 534,
+  };
+  let currentPairSl = 0;
+  let hasSeenTableHeader = false;
+  let pastFooter = false;
+
+  for (const { rows } of pages) {
+    for (const row of rows) {
+      const rowText = row.cells.map((c) => c.str).join(" ");
+      const low = rowText.toLowerCase();
+
+      // Parse metadata / summary values
+      const rangeM = rowText.match(/From:\s*([0-9\-\/]+)\s*To:\s*([0-9\-\/]+)/i);
+      if (rangeM) {
+        summary.fromDate = normalizeDate(rangeM[1]);
+        summary.toDate = normalizeDate(rangeM[2]);
+      }
+      const brM = rowText.match(/Branch Name:\s*([^|]+?)(?:\s+From:|$)/i);
+      if (brM) summary.branch = brM[1].trim();
+      const refM = rowText.match(/Total Refund Amount:\s*(?:Tk\s*)?([0-9,]+\.?\d*)/i);
+      if (refM) summary.totalRefund = parseFloat(refM[1].replace(/,/g, "")) || 0;
+      const retM = rowText.match(/Total Return Amount:\s*(?:Tk\s*)?([0-9,]+\.?\d*)/i);
+      if (retM) summary.totalReturn = parseFloat(retM[1].replace(/,/g, "")) || 0;
+      const newM = rowText.match(/Total New Bill Amount:\s*(?:Tk\s*)?([0-9,]+\.?\d*)/i);
+      if (newM) summary.totalNew = parseFloat(newM[1].replace(/,/g, "")) || 0;
+      const netM = rowText.match(/Net (?:Amount|Balance):\s*(?:Tk\s*)?([+\-]?[0-9,]+\.?\d*)/i);
+      if (netM) summary.netAmount = parseFloat(netM[1].replace(/,/g, "")) || 0;
+
+      // Dynamically refine column boundaries from table header row
+      if (low.includes("bill number") && low.includes("barcode")) {
+        hasSeenTableHeader = true;
+        pastFooter = false;
+        const findCol = (kw) => row.cells.find((c) => c.str.toLowerCase().includes(kw));
+        const cDate = findCol("date");
+        const cBill = findCol("bill");
+        const cType = findCol("type");
+        const cProd = findCol("product");
+        const cBar = findCol("barcode");
+        const cDisc = findCol("disc");
+        const cTot = findCol("total");
+        if (cDate && cBill && cType && cProd && cBar && cTot) {
+          colX = {
+            exDate: cDate.x - 6,
+            billNo: cBill.x - 8,
+            type: cType.x - 10,
+            product: cProd.x - 10,
+            barcode: cBar.x - 12,
+            disc: cDisc ? cDisc.x - 12 : cBar.x + 70,
+            total: cTot.x - 10,
+          };
+        }
+        continue;
+      }
+
+      if (!hasSeenTableHeader || pastFooter) continue;
+      if (/^(total\s+(refund|return|bill)|net\s+balance)/i.test(low.trim())) {
+        pastFooter = true;
+        continue;
+      }
+
+      const cols = { sl: [], exDate: [], billNo: [], type: [], product: [], barcode: [], disc: [], total: [] };
+      for (const c of row.cells) {
+        if (c.x < colX.exDate) cols.sl.push(c);
+        else if (c.x < colX.billNo) cols.exDate.push(c);
+        else if (c.x < colX.type) cols.billNo.push(c);
+        else if (c.x < colX.product) cols.type.push(c);
+        else if (c.x < colX.barcode) cols.product.push(c);
+        else if (c.x < colX.disc) cols.barcode.push(c);
+        else if (c.x < colX.total) cols.disc.push(c);
+        else cols.total.push(c);
+      }
+
+      const slStr = joinPdfCells(cols.sl);
+      const exDateStr = joinPdfCells(cols.exDate);
+      const billNoStr = joinPdfCells(cols.billNo);
+      const typeStr = joinPdfCells(cols.type).toUpperCase();
+      const prodStr = joinPdfCells(cols.product);
+      const barStr = joinPdfCells(cols.barcode);
+      const discStr = joinPdfCells(cols.disc);
+      const totStr = joinPdfCells(cols.total);
+
+      if (/^\d+$/.test(slStr)) {
+        currentPairSl = parseInt(slStr, 10);
+      }
+
+      if (typeStr === "RETURN" || typeStr === "REFUND" || typeStr === "NEW") {
+        let productName = prodStr;
+        let qty = 1;
+        const qtyM = prodStr.match(/^(.*?)\s*\(Qty:\s*(\d+)\)\s*$/i);
+        if (qtyM) {
+          productName = qtyM[1].trim();
+          qty = parseInt(qtyM[2], 10) || 1;
+        }
+        const totalInclVat = parseFloat(totStr.replace(/,/g, "")) || 0;
+        const discount = parseFloat(discStr.replace(/,/g, "")) || 0;
+        const estExclVat = Math.round((totalInclVat / 1.1) * 100) / 100;
+        const isReturn = typeStr === "RETURN" || typeStr === "REFUND";
+
+        items.push({
+          sl: slStr || String(currentPairSl || items.length + 1),
+          pairSl: currentPairSl || items.length + 1,
+          exDate: normalizeDate(exDateStr),
+          billNo: billNoStr,
+          billSaleDate: extractBillDate(billNoStr),
+          type: typeStr,
+          isReturn,
+          productName,
+          qty,
+          signedQty: isReturn ? -qty : qty,
+          barcode: barStr,
+          discount,
+          totalInclVat,
+          estExclVat,
+        });
+      } else if (!typeStr && !billNoStr && !barStr && prodStr && items.length > 0) {
+        // Wrapped continuation line of previous product description
+        const last = items[items.length - 1];
+        const merged = `${last.productName} ${prodStr}`.trim();
+        const qtyM = merged.match(/^(.*?)\s*\(Qty:\s*(\d+)\)\s*$/i);
+        if (qtyM) {
+          last.productName = qtyM[1].trim();
+          last.qty = parseInt(qtyM[2], 10) || last.qty;
+          last.signedQty = last.isReturn ? -last.qty : last.qty;
+        } else {
+          last.productName = merged;
+        }
+      }
     }
   }
-  return out.trim();
+
+  items.summary = summary;
+  return items;
 }
 
 // Filter handling
@@ -2267,6 +2865,22 @@ downloadBtn.addEventListener("click", () => {
       "Unit Price": r.unitPrice,
       "Refund Credit": "",
       "Pay Type / Status": `${r.paymentType} (${r.inPdf ? "In PDF" : "Not in PDF"})`,
+    });
+  }
+  for (const r of viewState.posExchangePdf || []) {
+    exchExport.push({
+      Source: "POS Exchange PDF",
+      Type: r.type,
+      "Sale Date": r.billSaleDate || "",
+      "Date Match": r.exDate,
+      "Invoice / Bill No.": r.billNo,
+      "Product / Goods": r.productName,
+      Model: "",
+      Barcode: r.barcode,
+      Qty: r.signedQty,
+      "Unit Price": r.isReturn ? -r.totalInclVat : r.totalInclVat,
+      "Refund Credit": r.discount || 0,
+      "Pay Type / Status": `Incl VAT (Est Excl: ${(r.isReturn ? -r.estExclVat : r.estExclVat).toFixed(2)})`,
     });
   }
   const exchSheet = XLSX.utils.json_to_sheet(exchExport.length ? exchExport : [{ Source: "No Exchange Rows" }]);
